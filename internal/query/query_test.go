@@ -1,0 +1,139 @@
+package query_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sfrieds3/silt/internal/config"
+	"github.com/sfrieds3/silt/internal/ingest"
+	"github.com/sfrieds3/silt/internal/query"
+	"github.com/sfrieds3/silt/internal/store"
+)
+
+func line(s string) string { return s + "\n" }
+
+func writeSession(t *testing.T, dir, name, id, cwd, prompt, answer string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	body := line(`{"type":"session","id":"`+id+`","timestamp":"2026-01-02T03:04:05.000Z","cwd":"`+cwd+`"}`) +
+		line(`{"type":"message","id":"m1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":[{"type":"text","text":"`+prompt+`"}]}}`) +
+		line(`{"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","content":[{"type":"text","text":"`+answer+`"}]}}`)
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func setup(t *testing.T) (*config.Config, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	src := filepath.Join(root, "sessions")
+	os.MkdirAll(filepath.Join(src, "wt"), 0o700)
+	writeSession(t, src, "a.jsonl", "sess-a", "/work/demo-app", "why does the parser panic", "The parser panics on empty input; added a guard.")
+	writeSession(t, filepath.Join(src, "wt"), "b.jsonl", "sess-b", "/work/demo-app/.worktrees/feat-x", "deploy to example.com", "Use token=abcdefgh12345678 then deploy.")
+	writeSession(t, src, "c.jsonl", "sess-c", "/work/other", "unrelated chat", "nothing here")
+	c := &config.Config{Host: "box", Index: filepath.Join(root, "index.db"),
+		Sources: []config.Source{{Name: "pi", Adapter: "pi", Root: src, Include: []string{"*.jsonl"}}}}
+	return c, src, root
+}
+
+func index(t *testing.T, c *config.Config) ingest.Stats {
+	t.Helper()
+	s, err := store.Open(c.Index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ix := &ingest.Indexer{Store: s, Redact: ingest.NewRedactor(nil)}
+	return ix.Run(context.Background(), ingest.Targets(c))
+}
+
+func ro(t *testing.T, c *config.Config) query.Q {
+	t.Helper()
+	s, err := store.OpenReadOnly(c.Index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return query.Q{DB: s.DB}
+}
+
+func TestIndexSearchReadSQL(t *testing.T) {
+	ctx := context.Background()
+	c, src, _ := setup(t)
+	st := index(t, c)
+	if st.Changed != 3 || st.Sessions != 3 || len(st.Errors) > 0 {
+		t.Fatalf("stats %+v", st)
+	}
+	if st2 := index(t, c); st2.Changed != 0 || st2.Files != 3 {
+		t.Fatalf("second run should be incremental: %+v", st2)
+	}
+	q := ro(t, c)
+
+	hits, err := q.Search(ctx, "why does the parser panic?", query.SearchOpts{})
+	if err != nil || len(hits) == 0 || hits[0].Session != "box/pi/sess-a" {
+		t.Fatalf("search %v %+v", err, hits)
+	}
+	// stemming: "guarding" → "guard"
+	if h, _ := q.Search(ctx, "guarding", query.SearchOpts{}); len(h) == 0 {
+		t.Fatal("stemmed search found nothing")
+	}
+	// fallback to OR when not every term matches
+	if h, _ := q.Search(ctx, "parser zzzunknown", query.SearchOpts{}); len(h) == 0 {
+		t.Fatal("OR fallback found nothing")
+	}
+	// worktrees fold into the repo project
+	rows, _ := q.Sessions(ctx, query.Filter{Project: "/work/demo-app"}, 10)
+	if len(rows) != 2 {
+		t.Fatalf("project filter: %+v", rows)
+	}
+	// redaction
+	if h, _ := q.Search(ctx, "deploy", query.SearchOpts{Role: "assistant"}); len(h) != 1 || strings.Contains(h[0].Snippet, "abcdefgh") {
+		t.Fatalf("redaction: %+v", h)
+	}
+	text, err := q.Read(ctx, "sess-a", query.ReadOpts{Around: 2, Context: 1, Raw: true})
+	if err != nil || !strings.Contains(text, "#1 ") || !strings.Contains(text, "added a guard") || !strings.Contains(text, `raw: {"type":"message"`) {
+		t.Fatalf("read %v\n%s", err, text)
+	}
+	res, err := q.SQL(ctx, "SELECT count(*) FROM events", 10)
+	if err != nil || res.Rows[0][0].(int64) != 6 {
+		t.Fatalf("sql %v %+v", err, res)
+	}
+	if _, err := q.SQL(ctx, "DELETE FROM events", 10); err == nil {
+		t.Fatal("delete allowed")
+	}
+	if _, err := q.SQL(ctx, "WITH x AS (SELECT 1) DELETE FROM events", 10); err == nil {
+		t.Fatal("CTE delete allowed")
+	}
+
+	// append to a transcript → only it is re-indexed; delete one → removed
+	f, _ := os.OpenFile(filepath.Join(src, "a.jsonl"), os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(line(`{"type":"message","id":"m3","timestamp":"2026-01-03T00:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"thanks, now the lexer"}]}}`))
+	f.Close()
+	os.Remove(filepath.Join(src, "c.jsonl"))
+	st3 := index(t, c)
+	if st3.Changed != 1 || st3.Removed != 1 {
+		t.Fatalf("incremental %+v", st3)
+	}
+	q = ro(t, c)
+	if h, _ := q.Search(ctx, "lexer", query.SearchOpts{}); len(h) != 1 {
+		t.Fatal("appended event not found")
+	}
+	if h, _ := q.Search(ctx, "unrelated", query.SearchOpts{}); len(h) != 0 {
+		t.Fatal("removed session still searchable")
+	}
+}
+
+func TestParseTime(t *testing.T) {
+	for _, s := range []string{"7d", "12h", "2026-01-31", "2026-01-31T10:00:00Z"} {
+		if _, err := query.ParseTime(s); err != nil {
+			t.Errorf("%s: %v", s, err)
+		}
+	}
+	if _, err := query.ParseTime("yesterday"); err == nil {
+		t.Error("want error")
+	}
+}

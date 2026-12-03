@@ -1,0 +1,264 @@
+// Package config loads ~/.config/silt/config.toml. With no file, silt indexes the default
+// local locations of Pi, Claude Code, and Codex that exist.
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+	"github.com/sfrieds3/silt/internal/adapter"
+)
+
+// Source is one place transcripts come from.
+type Source struct {
+	Name    string            `toml:"name"`
+	Adapter string            `toml:"adapter"`
+	Root    string            `toml:"root"`    // directory walked recursively
+	Include []string          `toml:"include"` // basename globs; default *.jsonl
+	Exclude []string          `toml:"exclude"` // path substrings or basename globs to skip
+	Command []string          `toml:"command"` // adapter=command: run this, read normalized NDJSON from stdout
+	Fields  map[string]string `toml:"fields"`  // adapter=generic-jsonl field map
+	Disable bool              `toml:"disable"`
+}
+
+// Remote is another machine whose transcripts are mirrored with rsync over ssh.
+type Remote struct {
+	Name    string   `toml:"name"` // host label stored in the index
+	SSH     string   `toml:"ssh"`  // ssh destination, e.g. user@box or an ~/.ssh/config alias
+	Sources []Source `toml:"source"`
+	Disable bool     `toml:"disable"`
+}
+
+// Config is the whole file.
+type Config struct {
+	Index   string   `toml:"index"`  // index db path
+	Mirror  string   `toml:"mirror"` // where remote transcripts are mirrored
+	Host    string   `toml:"host"`   // label for this machine; default short hostname
+	Redact  []string `toml:"redact"` // extra regexes to redact at ingest
+	Sources []Source `toml:"source"`
+	Remotes []Remote `toml:"remote"`
+
+	path     string
+	explicit bool
+}
+
+// DefaultPath is $XDG_CONFIG_HOME/silt/config.toml.
+func DefaultPath() string {
+	if p := os.Getenv("SILT_CONFIG"); p != "" {
+		return p
+	}
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if base == "" {
+		base = filepath.Join(home(), ".config")
+	}
+	return filepath.Join(base, "silt", "config.toml")
+}
+
+// Load reads path (or the default). A missing default file yields built-in sources.
+func Load(path string) (*Config, error) {
+	explicit := path != ""
+	if path == "" {
+		path = DefaultPath()
+	}
+	c := &Config{path: path}
+	if b, err := os.ReadFile(path); err == nil {
+		md, err := toml.Decode(string(b), c)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if und := md.Undecoded(); len(und) > 0 {
+			return nil, fmt.Errorf("%s: unknown keys %v", path, und)
+		}
+		c.explicit = true
+	} else if explicit || !os.IsNotExist(err) {
+		return nil, err
+	}
+	if len(c.Sources) == 0 && !c.explicit {
+		c.Sources = Defaults()
+	}
+	return c, c.finish()
+}
+
+// Path is the config file location (which may not exist).
+func (c *Config) Path() string { return c.path }
+
+// FromFile reports whether a config file was read.
+func (c *Config) FromFile() bool { return c.explicit }
+
+// Defaults are the well-known transcript locations that exist on this machine.
+func Defaults() []Source {
+	cands := []Source{
+		{Name: "pi", Adapter: "pi", Root: "~/.pi/agent/sessions"},
+		{Name: "pi-side", Adapter: "pi", Root: "~/.pi/agent/side-sessions"},
+		{Name: "claude", Adapter: "claude-code", Root: "~/.claude/projects"},
+		{Name: "codex", Adapter: "codex", Root: "~/.codex/sessions"},
+	}
+	var out []Source
+	for _, s := range cands {
+		if st, err := os.Stat(Expand(s.Root)); err == nil && st.IsDir() {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+func (c *Config) finish() error {
+	if c.Host == "" {
+		h, _ := os.Hostname()
+		c.Host = strings.ToLower(strings.SplitN(h, ".", 2)[0])
+		if c.Host == "" {
+			c.Host = "local"
+		}
+	}
+	if c.Index == "" {
+		c.Index = os.Getenv("SILT_INDEX")
+	}
+	c.Index = Expand(c.Index)
+	if c.Mirror == "" {
+		base := os.Getenv("XDG_DATA_HOME")
+		if base == "" {
+			base = filepath.Join(home(), ".local", "share")
+		}
+		c.Mirror = filepath.Join(base, "silt", "mirror")
+	}
+	c.Mirror = Expand(c.Mirror)
+	for _, r := range c.Redact {
+		if _, err := regexp.Compile(r); err != nil {
+			return fmt.Errorf("redact %q: %w", r, err)
+		}
+	}
+	seen := map[string]bool{}
+	for i := range c.Sources {
+		if err := checkSource(&c.Sources[i], seen, true); err != nil {
+			return err
+		}
+	}
+	hosts := map[string]bool{c.Host: true}
+	for i := range c.Remotes {
+		r := &c.Remotes[i]
+		if !nameRE.MatchString(r.Name) || hosts[r.Name] {
+			return fmt.Errorf("remote name %q must be unique and match %s", r.Name, nameRE)
+		}
+		hosts[r.Name] = true
+		if r.SSH == "" {
+			r.SSH = r.Name
+		}
+		rs := map[string]bool{}
+		for j := range r.Sources {
+			s := &r.Sources[j]
+			if s.Adapter == "command" {
+				return fmt.Errorf("remote %s source %s: command sources are local only", r.Name, s.Name)
+			}
+			if err := checkSource(s, rs, false); err != nil {
+				return fmt.Errorf("remote %s: %w", r.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func checkSource(s *Source, seen map[string]bool, local bool) error {
+	if s.Adapter == "" {
+		s.Adapter = s.Name
+	}
+	if !nameRE.MatchString(s.Name) || seen[s.Name] {
+		return fmt.Errorf("source name %q must be unique and match %s", s.Name, nameRE)
+	}
+	seen[s.Name] = true
+	if s.Adapter == "command" {
+		if len(s.Command) == 0 {
+			return fmt.Errorf("source %s: adapter command needs command = [...]", s.Name)
+		}
+		_, err := adapter.NewGeneric(s.Fields)
+		return err
+	}
+	if _, err := adapter.New(s.Adapter, adapter.Options{Fields: s.Fields}); err != nil {
+		return fmt.Errorf("source %s: %w", s.Name, err)
+	}
+	if s.Root == "" {
+		return fmt.Errorf("source %s: root is required", s.Name)
+	}
+	if local {
+		s.Root = Expand(s.Root)
+	}
+	if len(s.Include) == 0 {
+		s.Include = []string{"*.jsonl"}
+	}
+	for _, g := range append(append([]string{}, s.Include...), s.Exclude...) {
+		if _, err := filepath.Match(g, "x"); err != nil {
+			return fmt.Errorf("source %s: bad glob %q", s.Name, g)
+		}
+	}
+	return nil
+}
+
+// Expand replaces a leading ~ and environment variables.
+func Expand(p string) string {
+	if p == "" {
+		return p
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		p = filepath.Join(home(), p[1:])
+	}
+	return os.ExpandEnv(p)
+}
+
+func home() string {
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// Example is written by `silt config init`.
+const Example = `# silt config. Delete a [[source]] to stop indexing it; with no file at all,
+# silt indexes whichever of these default locations exist.
+
+# index = "~/.local/share/silt/index.db"
+# mirror = "~/.local/share/silt/mirror"   # rsync target for [[remote]] transcripts
+# host = "laptop"                         # label for this machine (default: short hostname)
+# redact = ['(?i)internal-token-[a-z0-9]+'] # extra secret patterns, on top of built-ins
+
+[[source]]
+name = "pi"
+adapter = "pi"
+root = "~/.pi/agent/sessions"
+
+[[source]]
+name = "claude"
+adapter = "claude-code"
+root = "~/.claude/projects"
+
+[[source]]
+name = "codex"
+adapter = "codex"
+root = "~/.codex/sessions"
+
+# Any JSONL transcript, mapping dotted field paths:
+# [[source]]
+# name = "demo-agent"
+# adapter = "generic-jsonl"
+# root = "~/.demo-agent/logs"
+# include = ["*.jsonl"]
+# fields = { session = "session_id", ts = "time", role = "message.role", text = "message.content" }
+
+# Anything else: a command that prints normalized NDJSON
+# ({"session","ts","role","text","tool","kind","cwd","title"} per line) to stdout.
+# [[source]]
+# name = "shell"
+# adapter = "command"
+# command = ["demo-export", "--ndjson"]
+
+# Another machine, mirrored with rsync over ssh by ` + "`silt sync`" + `:
+# [[remote]]
+# name = "box"            # host label in the index
+# ssh = "user@box"        # ssh destination (default: name)
+#   [[remote.source]]
+#   name = "pi"
+#   adapter = "pi"
+#   root = "~/.pi/agent/sessions"
+`

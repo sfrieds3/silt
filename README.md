@@ -1,0 +1,94 @@
+# silt
+
+Searchable memory for coding agents, built as agentic search over their own transcripts.
+
+silt doesn't extract facts, write summaries, or run "dreaming" jobs. It indexes the raw session logs that Pi, Claude Code, Codex, and other agents already write. Agents then query those logs with full-text search and read-only SQL when a question comes up, so information is compressed only once there's an actual question to answer. The approach follows [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory). In that post, agentic search over raw event logs matches or beats specialized memory systems, and its advantage grows as models get stronger.
+
+The transcripts stay the source of truth. The index at `~/.local/share/silt/index.db` is a disposable cache: delete it and `silt index` rebuilds it.
+
+## Install
+
+```sh
+go install github.com/sfrieds3/silt/cmd/silt@latest
+silt index          # first run indexes everything; later runs only touch changed files
+silt search "flaky parser test"
+```
+
+It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is needed. Cross-compile for other machines with `GOOS=linux GOARCH=amd64 go build ./cmd/silt`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `silt index [--force]` | Incrementally index configured sources. Only files whose size or mtime changed are re-parsed; deleted transcripts are dropped. |
+| `silt sync [--remote NAME] [--dry-run]` | Rsync transcripts from `[[remote]]` hosts into the local mirror, then index. |
+| `silt sessions [filters] [-n N]` | List sessions newest first, with title, first prompt, project, and event count. |
+| `silt search QUERY [filters] [--role R] [--fts]` | bm25-ranked FTS5 search with snippets. Words are stemmed and stopwords dropped. If not every term matches, it falls back to matching any term. `--fts` passes raw FTS5 syntax (`NEAR`, `OR`, `"phrase"`, `prefix*`). |
+| `silt read SESSION [--around SEQ] [-C N] [--from/--to SEQ] [--raw]` | Read a window of a session in order. `--raw` adds the verbatim transcript JSON. |
+| `silt sql "SELECT …"` | Read-only SQL. See `silt schema`. |
+| `silt stats` | Sessions and events per host and source. |
+| `silt mcp [--refresh]` | MCP server on stdio with `silt_sessions`, `silt_search`, `silt_read`, and `silt_sql`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
+| `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
+
+**Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.
+
+## Using it from agents
+
+**Claude Code:** `claude mcp add silt -- silt mcp --refresh`
+
+**Codex** (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.silt]
+command = "silt"
+args = ["mcp", "--refresh"]
+```
+
+**Pi:** add it as an MCP server the same way, or load the skill in [`skills/silt/SKILL.md`](skills/silt/SKILL.md), which teaches any shell-capable agent the CLI.
+
+The MCP server's instructions tell the agent to search before asking you to repeat context. Nothing is injected into prompts automatically.
+
+## Configuration
+
+With no config file, silt indexes whichever of these exist: `~/.pi/agent/sessions`, `~/.pi/agent/side-sessions`, `~/.claude/projects`, and `~/.codex/sessions`. Run `silt config init` to write `~/.config/silt/config.toml` (override with `SILT_CONFIG`), then edit it. The config usually names your own machines and paths, so keep it out of public repositories.
+
+Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recursively. Optional settings are `include` and `exclude` globs; the default include is `*.jsonl`.
+
+| Adapter | Reads |
+| --- | --- |
+| `pi` | Pi session JSONL. Subagent and side sessions are tagged by path. |
+| `claude-code` | Claude Code project transcripts, including `subagents/`. |
+| `codex` | Codex rollout files. |
+| `generic-jsonl` | Any JSONL. `fields = { session = "sid", ts = "time", role = "msg.role", text = "msg.content", tool = "tool", cwd = "cwd", title = "title" }`, where values are dotted paths. Unmapped fields use those default names. Text may be a string or a list of `{type: text}` blocks. |
+| `command` | Runs `command = [...]` and reads NDJSON from stdout in the `generic-jsonl` default shape. Use it for anything that isn't a file: databases, APIs, shell history. Re-indexed when the output changes. |
+
+Built-in redaction masks common token formats (API keys, GitHub, GitLab, and Slack tokens, AWS keys, bearer tokens, private keys, `password=…`) before text reaches the index. Add your own patterns with `redact = ['regex', …]`. The raw transcripts are not modified. `silt read --raw` shows the raw line, so treat the index and its output as private.
+
+## Other machines
+
+```toml
+[[remote]]
+name = "box"              # host label stored with every session from this machine
+ssh = "user@box"          # any ssh destination or ~/.ssh/config alias (default: name)
+  [[remote.source]]
+  name = "pi"
+  adapter = "pi"
+  root = "~/.pi/agent/sessions"
+```
+
+`silt sync` runs `rsync -a` over ssh (`BatchMode`, so it needs key auth) into `~/.local/share/silt/mirror/<remote>/<source>/`, then indexes. It never deletes anything from the mirror, so history pruned on the remote survives locally. Session ids are `host/source/native_id`, so machines never collide. The mirror is plain files, so `rg` works on it too. Run it from cron or launchd for continuous sync. The remote only needs rsync and ssh, not silt.
+
+## Design
+
+- **The log is the memory.** Transcripts are append-only. silt stores a flattened, truncated, redacted `text` per event for search, plus the byte offset and length of the original line so `read --raw` can return it verbatim.
+- **Closed-loop retrieval.** The agent decides what to search, reads around hits, and refines. Nothing is extracted or summarized at ingest time.
+- **Information scent.** Session titles (Pi auto-names, Claude AI titles), first prompts, branches, and projects come with every hit and every session row, so the agent can usually pick the right session in one hop.
+- **Event `seq` is the line number in the transcript.** It stays stable as files grow, so search hits and `read --around` stay valid across re-indexes.
+
+## Development
+
+```sh
+mise install          # Go version pinned in mise.toml
+go test ./...
+go build -o bin/silt ./cmd/silt
+```

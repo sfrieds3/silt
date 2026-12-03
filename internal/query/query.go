@@ -1,0 +1,428 @@
+// Package query implements the four retrieval operations shared by the CLI and MCP server:
+// sessions, search, read, and read-only SQL.
+package query
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/sfrieds3/silt/internal/ingest"
+	"github.com/sfrieds3/silt/internal/store"
+)
+
+// Q runs queries against an index.
+type Q struct{ DB *sql.DB }
+
+// Filter narrows sessions and search results.
+type Filter struct {
+	Project string `json:"project,omitempty" jsonschema:"project directory (worktrees fold into their repo); 'all' or empty for every project"`
+	Host    string `json:"host,omitempty" jsonschema:"machine label, e.g. a remote name"`
+	Source  string `json:"source,omitempty" jsonschema:"source name, e.g. pi, claude, codex"`
+	Kind    string `json:"kind,omitempty" jsonschema:"session kind: main, subagent, side"`
+	Since   string `json:"since,omitempty" jsonschema:"only after this time: RFC3339 date or relative like 7d, 12h, 2w"`
+	Until   string `json:"until,omitempty" jsonschema:"only before this time (same formats as since)"`
+	Session string `json:"session,omitempty" jsonschema:"restrict to one session id (or unique prefix of its native id)"`
+	Exclude string `json:"exclude_session,omitempty" jsonschema:"omit this session id, e.g. the caller's own live session"`
+}
+
+// SessionRow is one listed session.
+type SessionRow struct {
+	ID          string `json:"id"`
+	Host        string `json:"host"`
+	Source      string `json:"source"`
+	Kind        string `json:"kind"`
+	Project     string `json:"project,omitempty"`
+	Branch      string `json:"branch,omitempty"`
+	Title       string `json:"title,omitempty"`
+	FirstPrompt string `json:"first_prompt,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	EndedAt     string `json:"ended_at,omitempty"`
+	Events      int    `json:"events"`
+	File        string `json:"file"`
+}
+
+// Sessions lists sessions newest first.
+func (q Q) Sessions(ctx context.Context, f Filter, limit int) ([]SessionRow, error) {
+	where, args, err := f.where("s")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.DB.QueryContext(ctx, `SELECT s.id, s.host, s.source, s.kind, coalesce(s.project,''), coalesce(s.branch,''), coalesce(s.title,''), coalesce(s.first_prompt,''),
+		coalesce(s.started_at,''), coalesce(s.ended_at,''), s.n_events, s.file FROM sessions s`+where+` ORDER BY s.ended_at DESC LIMIT ?`, append(args, clamp(limit, 20, 500))...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionRow
+	for rows.Next() {
+		var r SessionRow
+		if err := rows.Scan(&r.ID, &r.Host, &r.Source, &r.Kind, &r.Project, &r.Branch, &r.Title, &r.FirstPrompt, &r.StartedAt, &r.EndedAt, &r.Events, &r.File); err != nil {
+			return nil, err
+		}
+		r.FirstPrompt = short(r.FirstPrompt, 200)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Hit is one search result.
+type Hit struct {
+	Session string  `json:"session"`
+	Seq     int     `json:"seq"`
+	TS      string  `json:"ts,omitempty"`
+	Kind    string  `json:"kind"`
+	Role    string  `json:"role,omitempty"`
+	Tool    string  `json:"tool,omitempty"`
+	Snippet string  `json:"snippet"`
+	Title   string  `json:"title,omitempty"`
+	Project string  `json:"project,omitempty"`
+	Score   float64 `json:"score"`
+}
+
+// SearchOpts tunes search.
+type SearchOpts struct {
+	Filter
+	Role  string `json:"role,omitempty" jsonschema:"only events with this role: user, assistant, tool, system"`
+	Limit int    `json:"limit,omitempty" jsonschema:"max hits (default 20, max 200)"`
+	Raw   bool   `json:"raw_fts,omitempty" jsonschema:"treat query as raw FTS5 syntax (AND/OR/NOT, NEAR, \"phrases\", prefix*); default quotes each word"`
+}
+
+// Search runs FTS5 over event text, ranked by bm25 with a mild recency boost.
+func (q Q) Search(ctx context.Context, text string, o SearchOpts) ([]Hit, error) {
+	if o.Raw {
+		return q.search(ctx, text, o)
+	}
+	terms := ftsTerms(text)
+	if len(terms) == 0 {
+		return nil, fmt.Errorf("empty query")
+	}
+	hits, err := q.search(ctx, strings.Join(terms, " "), o)
+	if err != nil || len(hits) > 0 || len(terms) == 1 {
+		return hits, err
+	}
+	// Nothing matched every term: fall back to any term; bm25 still favors rows matching more.
+	return q.search(ctx, strings.Join(terms, " OR "), o)
+}
+
+func (q Q) search(ctx context.Context, match string, o SearchOpts) ([]Hit, error) {
+	where, args, err := o.Filter.where("s")
+	if err != nil {
+		return nil, err
+	}
+	if o.Role != "" {
+		where += andOrWhere(where) + "e.role = ?"
+		args = append(args, o.Role)
+	}
+	sqlq := `SELECT e.session_id, e.seq, coalesce(e.ts,''), e.kind, coalesce(e.role,''), coalesce(e.tool,''),
+		snippet(events_fts, 0, '«', '»', ' … ', 24), coalesce(s.title,''), coalesce(s.project,''), bm25(events_fts) AS score
+		FROM events_fts JOIN events e ON e.rowid = events_fts.rowid JOIN sessions s ON s.id = e.session_id
+		WHERE events_fts MATCH ?` + strings.Replace(where, " WHERE ", " AND ", 1) + ` ORDER BY score LIMIT ?`
+	args = append([]any{match}, args...)
+	args = append(args, clamp(o.Limit, 20, 200))
+	rows, err := q.DB.QueryContext(ctx, sqlq, args...)
+	if err != nil {
+		return nil, ftsError(err)
+	}
+	defer rows.Close()
+	var out []Hit
+	for rows.Next() {
+		var h Hit
+		if err := rows.Scan(&h.Session, &h.Seq, &h.TS, &h.Kind, &h.Role, &h.Tool, &h.Snippet, &h.Title, &h.Project, &h.Score); err != nil {
+			return nil, err
+		}
+		h.Snippet = strings.Join(strings.Fields(h.Snippet), " ")
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// ReadOpts selects a window of a session.
+type ReadOpts struct {
+	From     int  `json:"from_seq,omitempty" jsonschema:"first seq to include (default: start, or around if set)"`
+	To       int  `json:"to_seq,omitempty" jsonschema:"last seq to include"`
+	Around   int  `json:"around,omitempty" jsonschema:"center the window on this seq (e.g. a search hit)"`
+	Context  int  `json:"context,omitempty" jsonschema:"events before/after 'around' (default 6)"`
+	Raw      bool `json:"raw,omitempty" jsonschema:"include each event's verbatim JSON line from the transcript"`
+	MaxBytes int  `json:"max_bytes,omitempty" jsonschema:"output cap (default 40000)"`
+}
+
+// Read renders consecutive events of one session as readable text.
+func (q Q) Read(ctx context.Context, session string, o ReadOpts) (string, error) {
+	id, err := q.resolve(ctx, session)
+	if err != nil {
+		return "", err
+	}
+	var title, file, project, started string
+	_ = q.DB.QueryRowContext(ctx, `SELECT coalesce(title,''), file, coalesce(project,''), coalesce(started_at,'') FROM sessions WHERE id=?`, id).Scan(&title, &file, &project, &started)
+	from, to := o.From, o.To
+	if o.Around > 0 {
+		c := o.Context
+		if c <= 0 {
+			c = 6
+		}
+		// Window by event count, not raw seq: seqs skip non-indexed lines.
+		_ = q.DB.QueryRowContext(ctx, `SELECT coalesce(min(seq), ?) FROM (SELECT seq FROM events WHERE session_id=? AND seq<=? ORDER BY seq DESC LIMIT ?)`, o.Around, id, o.Around, c+1).Scan(&from)
+		_ = q.DB.QueryRowContext(ctx, `SELECT coalesce(max(seq), ?) FROM (SELECT seq FROM events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?)`, o.Around, id, o.Around, c+1).Scan(&to)
+	}
+	if to <= 0 {
+		to = 1 << 30
+	}
+	rows, err := q.DB.QueryContext(ctx, `SELECT seq, coalesce(ts,''), kind, coalesce(role,''), coalesce(tool,''), text, off, len FROM events WHERE session_id=? AND seq BETWEEN ? AND ? ORDER BY seq`, id, from, to)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	max := clamp(o.MaxBytes, 40000, 400000)
+	var b strings.Builder
+	fmt.Fprintf(&b, "session %s\ntitle: %s\nproject: %s\nstarted: %s\nfile: %s\n", id, title, project, started, file)
+	n, last := 0, from
+	for rows.Next() {
+		var seq int
+		var ts, kind, role, tool, text string
+		var off int64
+		var ln int
+		if err := rows.Scan(&seq, &ts, &kind, &role, &tool, &text, &off, &ln); err != nil {
+			return "", err
+		}
+		label := role
+		if tool != "" {
+			label += " " + tool
+		}
+		if o.Around == 0 || seq != o.Around {
+			text = short(text, max/4) // keep one huge tool result from eating the window
+		}
+		chunk := fmt.Sprintf("\n── #%d %s [%s] %s\n%s\n", seq, shortTS(ts), kind, label, text)
+		if o.Raw {
+			if raw, err := ingest.ReadRaw(file, off, ln); err == nil {
+				chunk += "raw: " + short(raw, 8000) + "\n"
+			}
+		}
+		if b.Len()+len(chunk) > max && (n > 0 || seq > o.Around) {
+			fmt.Fprintf(&b, "\n[truncated at #%d; continue with from_seq=%d]\n", last, seq)
+			return b.String(), nil
+		}
+		b.WriteString(chunk)
+		n++
+		last = seq
+	}
+	if n == 0 {
+		b.WriteString("\n(no events in range)\n")
+	}
+	return b.String(), rows.Err()
+}
+
+// SQLResult is a read-only query result.
+type SQLResult struct {
+	Columns   []string `json:"columns"`
+	Rows      [][]any  `json:"rows"`
+	Truncated bool     `json:"truncated,omitempty"`
+}
+
+// SQL runs a read-only statement with a timeout and row cap. Use OpenReadOnly's DB.
+func (q Q) SQL(ctx context.Context, stmt string, limit int) (*SQLResult, error) {
+	if !store.IsReadOnlySQL(stmt) {
+		return nil, fmt.Errorf("only SELECT/WITH/EXPLAIN statements are allowed")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cols, rows, trunc, err := store.QueryMaps(ctx, q.DB, clamp(limit, 200, 2000), stmt)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		for i, v := range r {
+			if s, ok := v.(string); ok {
+				r[i] = short(s, 2000)
+			}
+		}
+	}
+	return &SQLResult{Columns: cols, Rows: rows, Truncated: trunc}, nil
+}
+
+// Schema is the description agents get for SQL.
+const Schema = `Tables (SQLite, read-only):
+  sessions(id TEXT PK 'host/source/native_id', host, source, native_id, kind 'main|subagent|side',
+           parent_id, cwd, project, branch, title, first_prompt, started_at, ended_at (ISO-8601 UTC),
+           models 'comma-separated', n_events, file)
+  events(rowid, session_id → sessions.id, seq 'line index in transcript', entry_id, parent_id, ts,
+         kind 'message|tool_call|tool_result|summary|task|note', role 'user|assistant|tool|system',
+         tool, text 'flattened, truncated, secrets redacted')
+  events_fts(text, tool) FTS5, porter stemming; join events_fts.rowid = events.rowid;
+         use: WHERE events_fts MATCH 'term*' ; rank with bm25(events_fts); snippet(events_fts,0,'«','»','…',24)
+Tips: tool calls show as "→ toolname: args" in text; edits are tool IN ('edit','write','Edit','Write','multi_edit').`
+
+// Stats reports index size per source.
+func (q Q) Stats(ctx context.Context) (*SQLResult, error) {
+	cols, rows, _, err := store.QueryMaps(ctx, q.DB, 1000, `SELECT host, source, count(*) AS sessions, sum(n_events) AS events, min(started_at) AS oldest, max(ended_at) AS newest FROM sessions GROUP BY host, source ORDER BY host, source`)
+	if err != nil {
+		return nil, err
+	}
+	return &SQLResult{Columns: cols, Rows: rows}, nil
+}
+
+func (q Q) resolve(ctx context.Context, s string) (string, error) {
+	s = strings.TrimSpace(s)
+	var id string
+	if err := q.DB.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id=?`, s).Scan(&id); err == nil {
+		return id, nil
+	}
+	rows, err := q.DB.QueryContext(ctx, `SELECT id FROM sessions WHERE native_id LIKE ? || '%' OR id LIKE '%/' || ? || '%' LIMIT 3`, s, s)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		_ = rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	switch len(ids) {
+	case 0:
+		return "", fmt.Errorf("no session matches %q", s)
+	case 1:
+		return ids[0], nil
+	}
+	return "", fmt.Errorf("session %q is ambiguous: %s", s, strings.Join(ids, ", "))
+}
+
+func (f Filter) where(alias string) (string, []any, error) {
+	var conds []string
+	var args []any
+	add := func(c string, a ...any) { conds = append(conds, c); args = append(args, a...) }
+	if f.Project != "" && f.Project != "all" {
+		p := ingest.ProjectOf(f.Project)
+		if abs, err := filepath.Abs(p); err == nil && strings.HasPrefix(f.Project, ".") {
+			p = abs
+		}
+		add(alias+".project = ?", p)
+	}
+	if f.Host != "" {
+		add(alias+".host = ?", f.Host)
+	}
+	if f.Source != "" {
+		add(alias+".source = ?", f.Source)
+	}
+	if f.Kind != "" {
+		add(alias+".kind = ?", f.Kind)
+	}
+	if f.Session != "" {
+		add("("+alias+".id = ? OR "+alias+".native_id LIKE ? || '%')", f.Session, f.Session)
+	}
+	if f.Exclude != "" {
+		add("("+alias+".id != ? AND "+alias+".native_id != ?)", f.Exclude, f.Exclude)
+	}
+	for _, t := range []struct{ v, op string }{{f.Since, ">="}, {f.Until, "<="}} {
+		if t.v == "" {
+			continue
+		}
+		ts, err := ParseTime(t.v)
+		if err != nil {
+			return "", nil, err
+		}
+		col := alias + ".ended_at"
+		if t.op == "<=" {
+			col = alias + ".started_at"
+		}
+		add(col+" "+t.op+" ?", ts)
+	}
+	if len(conds) == 0 {
+		return "", nil, nil
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args, nil
+}
+
+var relRE = regexp.MustCompile(`^(\d+)([hdwmy])$`)
+
+// ParseTime accepts RFC3339, YYYY-MM-DD, or relative durations (7d, 12h, 2w, 3m, 1y).
+func ParseTime(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if m := relRE.FindStringSubmatch(s); m != nil {
+		var n int
+		fmt.Sscan(m[1], &n)
+		d := map[string]time.Duration{"h": time.Hour, "d": 24 * time.Hour, "w": 7 * 24 * time.Hour, "m": 30 * 24 * time.Hour, "y": 365 * 24 * time.Hour}[m[2]]
+		return store.Now().Add(-time.Duration(n) * d).UTC().Format("2006-01-02T15:04:05.000Z"), nil
+	}
+	for _, l := range []string{time.RFC3339, "2006-01-02T15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(l, s, time.Local); err == nil {
+			return t.UTC().Format("2006-01-02T15:04:05.000Z"), nil
+		}
+	}
+	return "", fmt.Errorf("bad time %q (use 2026-01-31, RFC3339, or 7d/12h/2w)", s)
+}
+
+var wordRE = regexp.MustCompile(`[\p{L}\p{N}_][\p{L}\p{N}_.\-/]*`)
+
+var stopwords = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`a an and are as at be but by did do does for from had has have how i if in into is it its
+		me my of on or our so that the their them then there these this to was we were what when where which who why will
+		with you your can could should would about again any all just not no yes`) {
+		stopwords[w] = true
+	}
+}
+
+// ftsTerms turns free text into quoted FTS5 terms (so punctuation never breaks the syntax),
+// dropping stopwords unless that would leave nothing.
+func ftsTerms(s string) []string {
+	var all, kept []string
+	for _, w := range wordRE.FindAllString(s, -1) {
+		w = strings.Trim(w, ".-/")
+		if w == "" {
+			continue
+		}
+		t := `"` + strings.ReplaceAll(w, `"`, `""`) + `"`
+		all = append(all, t)
+		if !stopwords[strings.ToLower(w)] {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) == 0 {
+		return all
+	}
+	return kept
+}
+
+func ftsError(err error) error {
+	if strings.Contains(err.Error(), "fts5") {
+		return fmt.Errorf("%v (check FTS5 syntax, or drop raw_fts)", err)
+	}
+	return err
+}
+
+func andOrWhere(where string) string {
+	if where == "" {
+		return " WHERE "
+	}
+	return " AND "
+}
+
+func clamp(v, def, max int) int {
+	if v <= 0 {
+		return def
+	}
+	if v > max {
+		return max
+	}
+	return v
+}
+
+func short(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "…"
+}
+
+func shortTS(ts string) string {
+	if len(ts) >= 16 {
+		return strings.Replace(ts[:16], "T", " ", 1)
+	}
+	return ts
+}

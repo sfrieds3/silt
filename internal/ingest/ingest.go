@@ -1,0 +1,332 @@
+// Package ingest walks configured sources and refreshes the index for files that changed.
+package ingest
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/sfrieds3/silt/internal/adapter"
+	"github.com/sfrieds3/silt/internal/config"
+	"github.com/sfrieds3/silt/internal/model"
+	"github.com/sfrieds3/silt/internal/store"
+)
+
+// Stats summarizes one index run.
+type Stats struct {
+	Files, Changed, Removed, Sessions, Events int
+	Errors                                    []string
+}
+
+// Target is one concrete source to scan: a local source or a remote source's mirror.
+type Target struct {
+	Host   string
+	Source config.Source
+	Root   string // resolved directory to walk
+}
+
+// Targets expands config into scan targets (local sources + mirrored remotes).
+func Targets(c *config.Config) []Target {
+	var out []Target
+	for _, s := range c.Sources {
+		if !s.Disable {
+			out = append(out, Target{Host: c.Host, Source: s, Root: s.Root})
+		}
+	}
+	for _, r := range c.Remotes {
+		if r.Disable {
+			continue
+		}
+		for _, s := range r.Sources {
+			if !s.Disable {
+				out = append(out, Target{Host: r.Name, Source: s, Root: filepath.Join(c.Mirror, r.Name, s.Name)})
+			}
+		}
+	}
+	return out
+}
+
+// Indexer refreshes the store.
+type Indexer struct {
+	Store  *store.Store
+	Redact *Redactor
+	Force  bool
+	Log    func(format string, args ...any)
+}
+
+// Run indexes every target, removing files that disappeared.
+func (ix *Indexer) Run(ctx context.Context, targets []Target) Stats {
+	var st Stats
+	for _, t := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		if t.Source.Adapter == "command" {
+			ix.runCommand(ctx, t, &st)
+			continue
+		}
+		ix.runFiles(ctx, t, &st)
+	}
+	return st
+}
+
+func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
+	ad, err := adapter.New(t.Source.Adapter, adapter.Options{Fields: t.Source.Fields})
+	if err != nil {
+		st.Errors = append(st.Errors, err.Error())
+		return
+	}
+	known, err := ix.Store.KnownFiles(t.Host, t.Source.Name)
+	if err != nil {
+		st.Errors = append(st.Errors, err.Error())
+		return
+	}
+	seen := map[string]bool{}
+	walkErr := filepath.WalkDir(t.Root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if p == t.Root && os.IsNotExist(err) {
+				return filepath.SkipAll
+			}
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if d.IsDir() || !matches(t.Source, p) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		seen[p] = true
+		st.Files++
+		id, size, mtime, ok := ix.Store.FileState(t.Host, t.Source.Name, p)
+		if ok && !ix.Force && size == info.Size() && mtime == info.ModTime().UnixNano() {
+			return nil
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			st.Errors = append(st.Errors, err.Error())
+			return nil
+		}
+		parsed, perr := ad.Parse(p, f)
+		f.Close()
+		if perr != nil {
+			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, perr))
+			return nil
+		}
+		if ok {
+			_ = ix.Store.DeleteFile(id)
+		}
+		if err := ix.write(t, p, info.Size(), info.ModTime().UnixNano(), parsed, st); err != nil {
+			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, err))
+		}
+		return nil
+	})
+	if walkErr != nil && walkErr != filepath.SkipAll && ctx.Err() == nil {
+		st.Errors = append(st.Errors, walkErr.Error())
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	for p, id := range known {
+		if !seen[p] {
+			if err := ix.Store.DeleteFile(id); err == nil {
+				st.Removed++
+			}
+		}
+	}
+}
+
+func (ix *Indexer) runCommand(ctx context.Context, t Target, st *Stats) {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, config.Expand(t.Source.Command[0]), t.Source.Command[1:]...)
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
+	out, err := cmd.Output()
+	if err != nil {
+		st.Errors = append(st.Errors, fmt.Sprintf("source %s: %v: %s", t.Source.Name, err, strings.TrimSpace(errb.String())))
+		return
+	}
+	virt := "command:" + t.Source.Name
+	sum := sha256.Sum256(out)
+	sig := int64(0)
+	for _, b := range sum[:8] {
+		sig = sig<<8 | int64(b)
+	}
+	st.Files++
+	id, size, mtime, ok := ix.Store.FileState(t.Host, t.Source.Name, virt)
+	if ok && !ix.Force && size == int64(len(out)) && mtime == sig {
+		return
+	}
+	g, _ := adapter.NewGeneric(t.Source.Fields)
+	parsed, err := g.Parse(virt, bytes.NewReader(out))
+	if err != nil {
+		st.Errors = append(st.Errors, err.Error())
+		return
+	}
+	if ok {
+		_ = ix.Store.DeleteFile(id)
+	}
+	if err := ix.write(t, virt, int64(len(out)), sig, parsed, st); err != nil {
+		st.Errors = append(st.Errors, err.Error())
+	}
+}
+
+func (ix *Indexer) write(t Target, path string, size, mtime int64, parsed []model.Parsed, st *Stats) error {
+	tx, err := ix.Store.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO files(host, source, path, size, mtime, indexed_at) VALUES(?,?,?,?,?,?)`,
+		t.Host, t.Source.Name, path, size, mtime, store.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		return err
+	}
+	fileID, _ := res.LastInsertId()
+	sessStmt, err := tx.Prepare(`INSERT OR REPLACE INTO sessions(id, host, source, native_id, file_id, file, kind, parent_id, cwd, project, branch, title, first_prompt, started_at, ended_at, models, n_events)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	evStmt, err := tx.Prepare(`INSERT OR REPLACE INTO events(session_id, seq, entry_id, parent_id, ts, kind, role, tool, text, off, len) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	for _, p := range parsed {
+		s := p.Session
+		if s.NativeID == "" || (len(p.Events) == 0 && s.FirstPrompt == "") {
+			continue
+		}
+		sid := store.SessionID(t.Host, t.Source.Name, s.NativeID)
+		parent := ""
+		if s.ParentNative != "" {
+			parent = store.SessionID(t.Host, t.Source.Name, s.ParentNative)
+		}
+		// Claude subagent transcripts reuse the parent's sessionId; keep them distinct.
+		if s.Kind == "subagent" && !strings.Contains(s.NativeID, "agent-") {
+			sid = store.SessionID(t.Host, t.Source.Name, s.NativeID+"/"+filepath.Base(path))
+		}
+		_, err := sessStmt.Exec(sid, t.Host, t.Source.Name, s.NativeID, fileID, path, s.Kind, nullable(parent),
+			s.Cwd, ProjectOf(s.Cwd), s.Branch, ix.Redact.Apply(s.Title), ix.Redact.Apply(s.FirstPrompt),
+			s.StartedAt, s.EndedAt, strings.Join(s.Models, ","), len(p.Events))
+		if err != nil {
+			return err
+		}
+		for _, e := range p.Events {
+			if _, err := evStmt.Exec(sid, e.Seq, nullable(e.EntryID), nullable(e.ParentID), e.TS, e.Kind, nullable(e.Role), nullable(e.Tool), ix.Redact.Apply(e.Text), e.Off, e.Len); err != nil {
+				return err
+			}
+		}
+		st.Sessions++
+		st.Events += len(p.Events)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	st.Changed++
+	return nil
+}
+
+func matches(s config.Source, p string) bool {
+	base := filepath.Base(p)
+	for _, x := range s.Exclude {
+		if ok, _ := filepath.Match(x, base); ok || strings.Contains(p, x) {
+			return false
+		}
+	}
+	for _, g := range s.Include {
+		if ok, _ := filepath.Match(g, base); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// ProjectOf maps a working directory to a project root, folding linked worktrees under
+// <repo>/.worktrees/<name> back into <repo> so all worktrees share one project.
+func ProjectOf(cwd string) string {
+	if cwd == "" {
+		return ""
+	}
+	cwd = filepath.Clean(cwd)
+	for _, marker := range []string{"/.worktrees/", "/.claude/worktrees/"} {
+		if i := strings.Index(cwd, marker); i > 0 {
+			return cwd[:i]
+		}
+	}
+	return cwd
+}
+
+// ReadRaw returns the verbatim transcript line for an event.
+func ReadRaw(path string, off int64, n int) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
+		return "", err
+	}
+	return string(buf), nil
+}
+
+// Redactor masks likely secrets before text reaches the index.
+type Redactor struct{ res []*regexp.Regexp }
+
+var builtinRedactions = []string{
+	`(?i)\b(sk|pk|rk)-[a-z0-9_-]{20,}`,
+	`\bgh[pousr]_[A-Za-z0-9]{30,}`,
+	`\bgithub_pat_[A-Za-z0-9_]{40,}`,
+	`\bglpat-[A-Za-z0-9_-]{20,}`,
+	`\bxox[abpors]-[A-Za-z0-9-]{10,}`,
+	`\bAKIA[0-9A-Z]{16}\b`,
+	`\bAIza[0-9A-Za-z_-]{35}\b`,
+	`(?i)\bbearer\s+[a-z0-9._~+/=-]{20,}`,
+	`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----`,
+	`(?i)\b(api[_-]?key|secret|token|password|passwd)\b(["']?\s*[:=]\s*["']?)[^\s"']{8,}`,
+}
+
+// NewRedactor compiles the built-in patterns plus extras.
+func NewRedactor(extra []string) *Redactor {
+	r := &Redactor{}
+	for _, p := range append(append([]string{}, builtinRedactions...), extra...) {
+		r.res = append(r.res, regexp.MustCompile(p))
+	}
+	return r
+}
+
+// Apply masks matches.
+func (r *Redactor) Apply(s string) string {
+	if r == nil || s == "" {
+		return s
+	}
+	for i, re := range r.res {
+		if i == len(builtinRedactions)-1 {
+			s = re.ReplaceAllString(s, "${1}${2}[redacted]")
+			continue
+		}
+		s = re.ReplaceAllString(s, "[redacted]")
+	}
+	return s
+}

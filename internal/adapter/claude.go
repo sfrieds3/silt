@@ -1,0 +1,150 @@
+package adapter
+
+import (
+	"encoding/json"
+	"io"
+	"strings"
+
+	"github.com/sfrieds3/silt/internal/model"
+)
+
+// Claude parses Claude Code transcripts (~/.claude/projects/**/*.jsonl).
+// Subagent transcripts live under <session>/subagents/ and are tagged as such.
+type Claude struct{}
+
+type claudeEntry struct {
+	Type        string `json:"type"`
+	UUID        string `json:"uuid"`
+	ParentUUID  string `json:"parentUuid"`
+	Timestamp   any    `json:"timestamp"`
+	SessionID   string `json:"sessionId"`
+	Cwd         string `json:"cwd"`
+	GitBranch   string `json:"gitBranch"`
+	IsMeta      bool   `json:"isMeta"`
+	IsSidechain bool   `json:"isSidechain"`
+	AITitle     string `json:"aiTitle"`
+	CustomTitle string `json:"customTitle"`
+	Summary     string `json:"summary"`
+	Message     *struct {
+		Role    string          `json:"role"`
+		Model   string          `json:"model"`
+		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
+func (Claude) Parse(path string, r io.Reader) ([]model.Parsed, error) {
+	p := model.Parsed{Session: model.Session{NativeID: stem(path), Kind: "main"}}
+	if strings.Contains(path, "/subagents/") {
+		p.Session.Kind = "subagent"
+		parts := strings.Split(path, "/")
+		for i, s := range parts {
+			if s == "subagents" && i > 0 {
+				p.Session.ParentNative = parts[i-1]
+			}
+		}
+	}
+	customTitle := ""
+	err := eachLine(r, func(seq int, off int64, line []byte) {
+		var e claudeEntry
+		if json.Unmarshal(line, &e) != nil {
+			return
+		}
+		switch e.Type {
+		case "ai-title":
+			if p.Session.Title == "" {
+				p.Session.Title = e.AITitle
+			}
+			return
+		case "custom-title":
+			customTitle = e.CustomTitle
+			return
+		case "summary":
+			if e.Summary != "" && p.Session.Title == "" {
+				p.Session.Title = e.Summary
+			}
+			return
+		case "user", "assistant":
+		default:
+			return
+		}
+		if e.Message == nil {
+			return
+		}
+		ts := NormTS(e.Timestamp)
+		touch(&p.Session, ts)
+		if p.Session.Cwd == "" {
+			p.Session.Cwd = e.Cwd
+		}
+		if e.GitBranch != "" {
+			p.Session.Branch = e.GitBranch
+		}
+		ev := model.Event{Seq: seq, EntryID: e.UUID, ParentID: e.ParentUUID, TS: ts, Off: off, Len: len(line), Kind: "message"}
+		if !claudeMessage(&p.Session, &ev, e) || strings.TrimSpace(ev.Text) == "" {
+			return
+		}
+		p.Events = append(p.Events, ev)
+	})
+	if customTitle != "" {
+		p.Session.Title = customTitle
+	}
+	return []model.Parsed{p}, err
+}
+
+func claudeMessage(s *model.Session, ev *model.Event, e claudeEntry) bool {
+	m := e.Message
+	var str string
+	if json.Unmarshal(m.Content, &str) == nil {
+		if e.IsMeta || strings.HasPrefix(str, "<local-command") || strings.HasPrefix(str, "<command-") {
+			return false
+		}
+		ev.Role, ev.Text = m.Role, Trunc(str, maxText)
+		if m.Role == "user" && s.FirstPrompt == "" {
+			s.FirstPrompt = Trunc(str, 300)
+		}
+		return true
+	}
+	var blocks []map[string]any
+	if json.Unmarshal(m.Content, &blocks) != nil {
+		return false
+	}
+	var parts, tools []string
+	results := 0
+	for _, b := range blocks {
+		switch b["type"] {
+		case "text":
+			if t, _ := b["text"].(string); t != "" && !strings.HasPrefix(t, "<system-reminder>") {
+				parts = append(parts, t)
+			}
+		case "tool_use":
+			name, _ := b["name"].(string)
+			tools = append(tools, name)
+			parts = append(parts, "→ "+name+": "+Trunc(argsText(b["input"]), maxToolArgs))
+		case "tool_result":
+			results++
+			raw, _ := json.Marshal(b["content"])
+			t := blocksText(raw)
+			if isErr, _ := b["is_error"].(bool); isErr {
+				t = "[error] " + t
+			}
+			parts = append(parts, Trunc(t, maxToolResult))
+		}
+	}
+	ev.Text = Trunc(strings.Join(parts, "\n"), maxText)
+	ev.Tool = strings.Join(tools, ",")
+	switch {
+	case results > 0:
+		ev.Kind, ev.Role = "tool_result", "tool"
+	case m.Role == "assistant":
+		ev.Role = "assistant"
+		addModel(s, m.Model)
+		if len(tools) > 0 && len(parts) == len(tools) {
+			ev.Kind = "tool_call"
+		}
+	default:
+		ev.Role = "user"
+		if s.FirstPrompt == "" && !e.IsMeta {
+			s.FirstPrompt = Trunc(ev.Text, 300)
+		}
+	}
+	return !e.IsMeta || results > 0
+}

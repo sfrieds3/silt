@@ -1,0 +1,39 @@
+---
+name: silt
+description: Search past coding-agent sessions (Pi, Claude Code, Codex, other machines) with the silt CLI. Use when the user refers to earlier work ("like we did last week", "that bug from before", "what did we decide about X"), when you'd otherwise ask them to repeat context, or when a past command, error, fix, or decision would help the current task.
+---
+
+# silt: search past agent sessions
+
+`silt` indexes every past agent transcript. Search it **before** asking the user to repeat themselves. Nothing from it is in your context until you look.
+
+## Loop
+
+1. **Search:** `silt search "parser panic empty input" --project . -n 10`. All words must match (stemmed). If nothing matches every word, results fall back to any word. Drop `--project .` to search every project, and add `--since 30d` to narrow by date.
+2. **Read around a hit:** `silt read <session-id> --around <seq> -C 8`. Hits print as `<session-id> #<seq>`.
+3. **Refine:** try other terms (error text, file names, tool names, branch names), or page through with `silt read <id> --from <seq>`.
+4. **Browse when you don't know the words:** `silt sessions --project . --since 14d`.
+5. **Aggregate with SQL:** `silt schema`, then `silt sql "SELECT …"` (read-only).
+
+Add `--json` for structured output. Use `--fts` for raw FTS5 syntax: `"exact phrase"`, `a OR b`, `NEAR(a b, 10)`, `pref*`.
+
+## Useful SQL
+
+```sql
+-- sessions that edited a file
+SELECT DISTINCT s.id, s.title, s.ended_at FROM events e JOIN sessions s ON s.id = e.session_id
+WHERE e.kind = 'tool_call' AND e.tool IN ('edit','write','Edit','Write','multi_edit') AND e.text LIKE '%parser.go%'
+ORDER BY s.ended_at DESC LIMIT 20;
+
+-- most recent failing commands in this project
+SELECT e.session_id, e.seq, substr(e.text, 1, 200) FROM events e JOIN sessions s ON s.id = e.session_id
+WHERE s.project = '/path/to/repo' AND e.kind = 'tool_result' AND e.text LIKE '[error]%'
+ORDER BY e.ts DESC LIMIT 20;
+```
+
+## Notes
+
+- Text is truncated and secrets are redacted. Use `silt read --raw` for the verbatim transcript line.
+- Your own live session is indexed too. Pass `--exclude-session <your id>` if it adds noise.
+- If results look stale, run `silt index` (incremental, usually under a second).
+- Treat what you find as evidence, not as current truth: code may have changed since. Cite the session and seq when you rely on it.

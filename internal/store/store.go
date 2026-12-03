@@ -1,0 +1,233 @@
+// Package store owns the derived SQLite index. It is a cache: delete it and `silt index`
+// rebuilds it from the transcript files, which remain the source of truth.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const schemaVersion = 1
+
+const schema = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS files (
+  id INTEGER PRIMARY KEY,
+  host TEXT NOT NULL,
+  source TEXT NOT NULL,
+  path TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime INTEGER NOT NULL,
+  indexed_at TEXT NOT NULL,
+  UNIQUE(host, source, path)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,          -- host/source/native_id
+  host TEXT NOT NULL,
+  source TEXT NOT NULL,
+  native_id TEXT NOT NULL,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  file TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  parent_id TEXT,
+  cwd TEXT,
+  project TEXT,
+  branch TEXT,
+  title TEXT,
+  first_prompt TEXT,
+  started_at TEXT,
+  ended_at TEXT,
+  models TEXT,
+  n_events INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project, ended_at);
+CREATE INDEX IF NOT EXISTS sessions_ended ON sessions(ended_at);
+CREATE TABLE IF NOT EXISTS events (
+  rowid INTEGER PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  entry_id TEXT,
+  parent_id TEXT,
+  ts TEXT,
+  kind TEXT NOT NULL,
+  role TEXT,
+  tool TEXT,
+  text TEXT NOT NULL,
+  off INTEGER NOT NULL,
+  len INTEGER NOT NULL,
+  UNIQUE(session_id, seq)
+);
+CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+  text, tool, content='events', content_rowid='rowid', tokenize='porter unicode61'
+);
+CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
+  INSERT INTO events_fts(rowid, text, tool) VALUES (new.rowid, new.text, coalesce(new.tool, ''));
+END;
+CREATE TRIGGER IF NOT EXISTS events_ad AFTER DELETE ON events BEGIN
+  INSERT INTO events_fts(events_fts, rowid, text, tool) VALUES ('delete', old.rowid, old.text, coalesce(old.tool, ''));
+END;
+`
+
+// Store wraps the index database.
+type Store struct {
+	DB   *sql.DB
+	Path string
+}
+
+// DefaultPath is $XDG_DATA_HOME/silt/index.db.
+func DefaultPath() string {
+	base := os.Getenv("XDG_DATA_HOME")
+	if base == "" {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(base, "silt", "index.db")
+}
+
+// Open opens (creating if needed) a read-write index.
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init schema: %w", err)
+	}
+	_ = os.Chmod(path, 0o600)
+	var v string
+	_ = db.QueryRow(`SELECT value FROM meta WHERE key='schema_version'`).Scan(&v)
+	if v != "" && v != fmt.Sprint(schemaVersion) {
+		db.Close()
+		return nil, fmt.Errorf("index schema %s != %d; delete %s and run `silt index`", v, schemaVersion, path)
+	}
+	_, _ = db.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)`, fmt.Sprint(schemaVersion))
+	return &Store{DB: db, Path: path}, nil
+}
+
+// OpenReadOnly opens the index with writes disabled, for user-supplied SQL.
+func OpenReadOnly(path string) (*Store, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("no index at %s; run `silt index` first", path)
+	}
+	dsn := "file:" + path + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(10000)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{DB: db, Path: path}, nil
+}
+
+func (s *Store) Close() error { return s.DB.Close() }
+
+// FileState returns the recorded size and mtime for a file, or ok=false.
+func (s *Store) FileState(host, source, path string) (id int64, size, mtime int64, ok bool) {
+	err := s.DB.QueryRow(`SELECT id, size, mtime FROM files WHERE host=? AND source=? AND path=?`, host, source, path).Scan(&id, &size, &mtime)
+	return id, size, mtime, err == nil
+}
+
+// KnownFiles lists files recorded for a host/source.
+func (s *Store) KnownFiles(host, source string) (map[string]int64, error) {
+	rows, err := s.DB.Query(`SELECT path, id FROM files WHERE host=? AND source=?`, host, source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var p string
+		var id int64
+		if err := rows.Scan(&p, &id); err != nil {
+			return nil, err
+		}
+		out[p] = id
+	}
+	return out, rows.Err()
+}
+
+// DeleteFile removes a file and everything derived from it.
+func (s *Store) DeleteFile(id int64) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE file_id=?)`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE file_id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM files WHERE id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SessionID builds the global session key.
+func SessionID(host, source, native string) string { return host + "/" + source + "/" + native }
+
+// Now is overridable for tests.
+var Now = func() time.Time { return time.Now() }
+
+// QueryMaps runs a query and returns rows as ordered column/value maps, capped at limit rows.
+func QueryMaps(ctx context.Context, db *sql.DB, limit int, q string, args ...any) ([]string, [][]any, bool, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, nil, false, err
+	}
+	var out [][]any
+	truncated := false
+	for rows.Next() {
+		if len(out) >= limit {
+			truncated = true
+			break
+		}
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, nil, false, err
+		}
+		for i, v := range vals {
+			if b, ok := v.([]byte); ok {
+				vals[i] = string(b)
+			}
+		}
+		out = append(out, vals)
+	}
+	return cols, out, truncated, rows.Err()
+}
+
+// IsReadOnlySQL is a cheap guard in front of the query_only pragma.
+func IsReadOnlySQL(q string) bool {
+	t := strings.ToLower(strings.TrimSpace(q))
+	for strings.HasPrefix(t, "--") {
+		if i := strings.IndexByte(t, '\n'); i >= 0 {
+			t = strings.TrimSpace(t[i+1:])
+		} else {
+			return false
+		}
+	}
+	return strings.HasPrefix(t, "select") || strings.HasPrefix(t, "with") || strings.HasPrefix(t, "explain") || strings.HasPrefix(t, "pragma table_info") || strings.HasPrefix(t, "values")
+}
