@@ -52,9 +52,13 @@ out=$({ printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"silt_search","arguments":{"query":"length guard"}}}'
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"silt_search","arguments":{"query":"length guard"}}}' \
+  '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"silt_stats","arguments":{}}}' \
+  '{"jsonrpc":"2.0","id":5,"method":"resources/list"}' \
+  '{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"silt://sessions/ci/pi/smoke-1"}}' \
+  '{"jsonrpc":"2.0","id":7,"method":"prompts/list"}'
   sleep 1; } | "$silt" mcp)
-for want in silt_sessions silt_search silt_read silt_sql 'smoke-1'; do
+for want in silt_sessions silt_search silt_read silt_sql silt_stats 'smoke-1' 'silt://sessions' 'silt://sessions/ci/pi/smoke-1' search-read-refine session-recap; do
   grep -q "$want" <<<"$out" || fail "mcp missing $want"
 done
 echo "smoke: ok"
