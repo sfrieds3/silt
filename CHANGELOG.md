@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/sfrieds3/silt/compare/v0.4.0...v0.5.0) (2026-12-08)
+
+
+### Features
+
+* add regex grep over event text ([#13](https://github.com/sfrieds3/silt/issues/13)) ([e327120](https://github.com/sfrieds3/silt/commit/e327120b02b80beba1e20c78e4b26a579f4fbe8a))
+
+
+### Bug Fixes
+
+* report malformed transcript lines and unify source globs ([#11](https://github.com/sfrieds3/silt/issues/11)) ([436e62d](https://github.com/sfrieds3/silt/commit/436e62d89ca69cc98c9d6f845bf32c17078469f3))
+
 ## [0.4.0](https://github.com/sfrieds3/silt/compare/v0.3.0...v0.4.0) (2026-12-08)
 
 
