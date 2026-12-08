@@ -47,6 +47,11 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 "$silt" branches --json | grep -q '"branch": "feat/smoke"' || fail "branches"
 "$silt" read smoke-1 --around 3 -C 1 | grep -q 'index out of range' || fail "read"
 "$silt" resume smoke-1 | grep -q 'pi --session smoke-1' || fail "resume"
+digest=$("$silt" export smoke-1 --format md)
+grep -q 'Added a length guard' <<<"$digest" || fail "export"
+grep -q 'Tool call' <<<"$digest" || fail "export tool call"
+grep -q 'panic: index out of range' <<<"$digest" || fail "export error result"
+if "$silt" export smoke-1 --format pdf 2>/dev/null; then fail "bad export format accepted"; fi
 [[ $("$silt" sql "SELECT count(*) FROM events" --json | tr -d ' \n') == *'"rows":[[4]]'* ]] || fail "sql"
 if "$silt" sql "DELETE FROM events" 2>/dev/null; then fail "sql must be read-only"; fi
 

@@ -318,6 +318,67 @@ func TestSearchContext(t *testing.T) {
 	}
 }
 
+func TestExportMarkdown(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	src := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := line(`{"type":"session","id":"sess-x","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app"}`) +
+		line(`{"type":"session_info","id":"si","timestamp":"2026-01-02T03:04:05.000Z","name":"Fix the parser"}`) +
+		line(`{"type":"message","id":"m1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":[{"type":"text","text":"fix the parser"}]}}`) +
+		line(`{"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Looking at it."},{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"go test ./parser"}}]}}`) +
+		line(`{"type":"message","id":"m3","timestamp":"2026-01-02T03:04:08.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","content":[{"type":"text","text":"ok"}],"isError":false}}`) +
+		line(`{"type":"message","id":"m4","timestamp":"2026-01-02T03:04:09.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","content":[{"type":"text","text":"panic: boom"}],"isError":true}}`) +
+		line(`{"type":"message","id":"m5","timestamp":"2026-01-02T03:04:10.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Fixed."}]}}`) +
+		line(`{"type":"custom_message","id":"n1","timestamp":"2026-01-02T03:04:11.000Z","customType":"timer","content":"timer noise"}`) +
+		line(`{"type":"custom_message","id":"n3","timestamp":"2026-01-02T03:04:12.000Z","customType":"hook","content":"a harness note"}`) +
+		line(`{"type":"custom","id":"n2","timestamp":"2026-01-02T03:04:13.000Z","customType":"session-task","data":{"task":{"kind":"implement","title":"noise task","step":"do noise"}}}`) +
+		line(`{"type":"compaction","id":"s1","timestamp":"2026-01-02T03:04:14.000Z","summary":"Earlier context was compacted."}`)
+	if err := os.WriteFile(filepath.Join(src, "x.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &config.Config{Host: "box", Index: filepath.Join(root, "index.db"),
+		Sources: []config.Source{{Name: "pi", Adapter: "pi", Root: src, Include: []string{"*.jsonl"}}}}
+	index(t, c)
+	q := ro(t, c)
+
+	md, err := q.Export(ctx, "sess-x", query.ExportOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# Fix the parser", "`box/pi/sess-x`", "**User** · 2026-01-02 03:04", "fix the parser",
+		"**Assistant** · 2026-01-02 03:04", "Looking at it.", "→ bash:", "**Tool result `bash`** · 2026-01-02 03:04",
+		"panic: boom", "**Assistant** · 2026-01-02 03:04", "Fixed.", "**Summary**", "> Earlier context was compacted.",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("export missing %q:\n%s", want, md)
+		}
+	}
+	for _, noise := range []string{"timer noise", "a harness note", "noise task", "> ok"} {
+		if strings.Contains(md, noise) {
+			t.Errorf("export kept noise %q:\n%s", noise, md)
+		}
+	}
+
+	win, err := q.Export(ctx, "sess-x", query.ExportOpts{Around: 5, Context: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(win, "fix the parser") || strings.Contains(win, "Looking at it.") {
+		t.Errorf("window leaked earlier events:\n%s", win)
+	}
+	if !strings.Contains(win, "panic: boom") || !strings.Contains(win, "Fixed.") {
+		t.Errorf("window missing centered events:\n%s", win)
+	}
+
+	if _, err := q.Export(ctx, "sess-x", query.ExportOpts{Format: "pdf"}); err == nil {
+		t.Fatal("unsupported format accepted")
+	}
+}
+
 func TestParseTime(t *testing.T) {
 	for _, s := range []string{"7d", "12h", "2026-01-31", "2026-01-31T10:00:00Z"} {
 		if _, err := query.ParseTime(s); err != nil {

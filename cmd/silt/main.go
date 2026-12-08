@@ -39,6 +39,7 @@ Usage:
   silt grep PATTERN [filters] [--role R] [-n N] [--context N]
   silt read SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--raw]
   silt resume SESSION                     print the command that reopens a session
+  silt export SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--format md]
   silt sql "SELECT ..."                    read-only SQL (silt schema for tables)
   silt schema                              print the SQL schema
   silt stats                               sessions/events per host and source
@@ -102,6 +103,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return cmdRead(ctx, rest, out)
 	case "resume":
 		return cmdResume(ctx, rest, out)
+	case "export":
+		return cmdExport(ctx, rest, out)
 	case "sql", "query":
 		return cmdSQL(ctx, rest, out)
 	case "schema":
@@ -820,6 +823,39 @@ func cmdResume(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, info.Note)
 	}
 	return nil
+}
+
+func cmdExport(ctx context.Context, args []string, out io.Writer) error {
+	var g globals
+	var o query.ExportOpts
+	fs := newFlags("export", &g)
+	fs.IntVar(&o.Around, "around", 0, "center on seq")
+	fs.IntVar(&o.Context, "C", 6, "events around --around")
+	fs.IntVar(&o.From, "from", 0, "from seq")
+	fs.IntVar(&o.To, "to", 0, "to seq")
+	fs.IntVar(&o.MaxBytes, "max-bytes", 0, "output cap")
+	fs.StringVar(&o.Format, "format", "md", "output format (md)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: silt export SESSION [--around SEQ] [--format md]")
+	}
+	q, done, err := openRO(g)
+	if err != nil {
+		return err
+	}
+	defer done()
+	text, err := q.Export(ctx, pos[0], o)
+	if err != nil {
+		return err
+	}
+	if g.json {
+		return writeJSON(out, map[string]string{"markdown": text})
+	}
+	_, err = io.WriteString(out, text)
+	return err
 }
 
 func cmdSQL(ctx context.Context, args []string, out io.Writer) error {
