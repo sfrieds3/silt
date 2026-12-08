@@ -39,11 +39,12 @@ type piEntry struct {
 // noisy custom message types that carry no task information.
 var piNoise = []string{"timer", "post-compaction", "model-mode"}
 
-func (Pi) Parse(path string, r io.Reader) ([]model.Parsed, error) {
+func (Pi) Parse(path string, r io.Reader) (Result, error) {
 	p := model.Parsed{Session: model.Session{NativeID: stem(path), Kind: piKind(path)}}
+	skipped := 0
 	err := eachLine(r, func(seq int, off int64, line []byte) {
 		var e piEntry
-		if json.Unmarshal(line, &e) != nil {
+		if !decodeLine(line, &e, &skipped) {
 			return
 		}
 		ts := NormTS(e.Timestamp)
@@ -99,7 +100,7 @@ func (Pi) Parse(path string, r io.Reader) ([]model.Parsed, error) {
 		}
 		p.Events = append(p.Events, ev)
 	})
-	return []model.Parsed{p}, err
+	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, err
 }
 
 func piMessage(s *model.Session, ev *model.Event, e piEntry) bool {

@@ -17,7 +17,25 @@ import (
 
 // Adapter parses one transcript file. A file may hold several sessions.
 type Adapter interface {
-	Parse(path string, r io.Reader) ([]model.Parsed, error)
+	Parse(path string, r io.Reader) (Result, error)
+}
+
+// Result is one file's parsed sessions plus the number of lines that were not valid JSON.
+// Skipped lines are reported rather than failing the file, so a truncated or corrupt
+// transcript still indexes everything before the damage and the caller can surface it.
+type Result struct {
+	Parsed  []model.Parsed
+	Skipped int
+}
+
+// decodeLine unmarshals one JSONL line into v, counting lines that fail to decode.
+// It reports whether the line decoded.
+func decodeLine(line []byte, v any, skipped *int) bool {
+	if err := json.Unmarshal(line, v); err != nil {
+		*skipped = *skipped + 1
+		return false
+	}
+	return true
 }
 
 // Options configures adapters that need settings, such as generic-jsonl field maps.

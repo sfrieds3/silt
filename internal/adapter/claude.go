@@ -32,7 +32,7 @@ type claudeEntry struct {
 	} `json:"message"`
 }
 
-func (Claude) Parse(path string, r io.Reader) ([]model.Parsed, error) {
+func (Claude) Parse(path string, r io.Reader) (Result, error) {
 	p := model.Parsed{Session: model.Session{NativeID: stem(path), Kind: "main"}}
 	if strings.Contains(path, "/subagents/") {
 		p.Session.Kind = "subagent"
@@ -44,9 +44,10 @@ func (Claude) Parse(path string, r io.Reader) ([]model.Parsed, error) {
 		}
 	}
 	customTitle := ""
+	skipped := 0
 	err := eachLine(r, func(seq int, off int64, line []byte) {
 		var e claudeEntry
-		if json.Unmarshal(line, &e) != nil {
+		if !decodeLine(line, &e, &skipped) {
 			return
 		}
 		switch e.Type {
@@ -87,7 +88,7 @@ func (Claude) Parse(path string, r io.Reader) ([]model.Parsed, error) {
 	if customTitle != "" {
 		p.Session.Title = customTitle
 	}
-	return []model.Parsed{p}, err
+	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, err
 }
 
 func claudeMessage(s *model.Session, ev *model.Event, e claudeEntry) bool {

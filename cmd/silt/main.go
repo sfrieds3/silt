@@ -232,7 +232,7 @@ func indexOnce(ctx context.Context, c *config.Config, force, wait bool, progress
 
 func withIndexer(ctx context.Context, c *config.Config, force, wait bool, fn func(*ingest.Indexer)) error {
 	unlock, err := store.Lock(c.Index, false)
-	if err == store.ErrLocked && wait {
+	if errors.Is(err, store.ErrLocked) && wait {
 		fmt.Fprintln(os.Stderr, "silt: waiting for another silt process to finish indexing…")
 		unlock, err = store.Lock(c.Index, true)
 	}
@@ -690,7 +690,7 @@ func cmdMCP(ctx context.Context, args []string) error {
 			}
 			last = time.Now()
 			st, err := indexOnce(ctx, c, false, false, nil)
-			if err == store.ErrLocked {
+			if errors.Is(err, store.ErrLocked) {
 				return // another process is indexing; its results land in the same db
 			}
 			if err != nil || len(st.Errors) > 0 {
