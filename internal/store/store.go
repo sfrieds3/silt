@@ -108,16 +108,25 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if err := initSchema(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("init schema: %w", err)
+		return nil, err
 	}
 	_ = os.Chmod(path, 0o600)
+	return &Store{DB: db, Path: path}, nil
+}
+
+// initSchema creates the index schema, resetting an index written by another schema
+// version first. The version check must run before the schema is applied: an old table
+// may lack columns that the current indexes or triggers reference, which would otherwise
+// fail the open before the mismatch could be handled.
+func initSchema(db *sql.DB) error {
 	var v string
+	// A fresh index has no meta table yet; the scan error just leaves v empty.
 	_ = db.QueryRow(`SELECT value FROM meta WHERE key='schema_version'`).Scan(&v)
 	if v != "" && v != fmt.Sprint(schemaVersion) {
-		// The index is a cache rebuilt from transcripts, so an old schema is reset in place
-		// rather than making the user delete it by hand.
+		// The index is a disposable cache rebuilt from transcripts, so a mismatched schema
+		// is reset in place rather than making the user delete the database by hand.
 		for _, q := range []string{
 			`DROP TABLE IF EXISTS events_fts`,
 			`DROP TABLE IF EXISTS events`,
@@ -126,17 +135,15 @@ func Open(path string) (*Store, error) {
 			`DROP TABLE IF EXISTS meta`,
 		} {
 			if _, err := db.Exec(q); err != nil {
-				db.Close()
-				return nil, fmt.Errorf("reset index schema: %w", err)
+				return fmt.Errorf("reset index schema: %w", err)
 			}
 		}
-		if _, err := db.Exec(schema); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("recreate schema: %w", err)
-		}
+	}
+	if _, err := db.Exec(schema); err != nil {
+		return fmt.Errorf("init schema: %w", err)
 	}
 	_, _ = db.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)`, fmt.Sprint(schemaVersion))
-	return &Store{DB: db, Path: path}, nil
+	return nil
 }
 
 // OpenReadOnly opens the index with writes disabled, for user-supplied SQL.
