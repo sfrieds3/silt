@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.0](https://github.com/sfrieds3/silt/compare/v0.1.0...v0.2.0) (2026-12-08)
+
+
+### Features
+
+* readable per-source sync summary ([317bb06](https://github.com/sfrieds3/silt/commit/317bb06c9cf396a14ffcc78d5043cdf3c0419d4b))
+* readable per-source sync summary ([062c196](https://github.com/sfrieds3/silt/commit/062c1961d8f236e87789749415bbef94f58eaa7f))
+* sync default agent locations on remotes ([1f8dcdb](https://github.com/sfrieds3/silt/commit/1f8dcdbb24ed3ea9e4b980155440ce0544835096))
+* sync default agent locations on remotes ([4c7af07](https://github.com/sfrieds3/silt/commit/4c7af07988c91002bdf1a463602ecc80a49fa8a1))
+
 ## 0.1.0 (2026-12-08)
 
 
