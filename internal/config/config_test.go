@@ -52,6 +52,57 @@ ssh = "user@box.example.com"
 	}
 }
 
+func TestRemoteOnlyConfigKeepsLocalDefaults(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".pi", "agent", "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "c.toml")
+	os.WriteFile(p, []byte("[[remote]]\nname = \"box\"\n"), 0o600)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names(c.Sources) != "pi" {
+		t.Fatalf("remote-only config should keep local defaults, got %q", names(c.Sources))
+	}
+}
+
+func TestLocalDefaultsOptOut(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".pi", "agent", "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "c.toml")
+	os.WriteFile(p, []byte("defaults = false\n[[remote]]\nname = \"box\"\n"), 0o600)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Sources) != 0 {
+		t.Fatalf("defaults=false should index no local sources: %+v", c.Sources)
+	}
+}
+
+func TestExplicitSourcesReplaceDefaults(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".pi", "agent", "sessions"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "c.toml")
+	os.WriteFile(p, []byte("[[source]]\nname = \"demo\"\nadapter = \"generic-jsonl\"\nroot = \"/tmp/logs\"\n"), 0o600)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names(c.Sources) != "demo" {
+		t.Fatalf("explicit sources should replace defaults: %q", names(c.Sources))
+	}
+}
+
 func TestRejects(t *testing.T) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{

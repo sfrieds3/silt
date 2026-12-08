@@ -42,12 +42,13 @@ type Remote struct {
 
 // Config is the whole file.
 type Config struct {
-	Index   string   `toml:"index"`  // index db path
-	Mirror  string   `toml:"mirror"` // where remote transcripts are mirrored
-	Host    string   `toml:"host"`   // label for this machine; default short hostname
-	Redact  []string `toml:"redact"` // extra regexes to redact at ingest
-	Sources []Source `toml:"source"`
-	Remotes []Remote `toml:"remote"`
+	Index    string   `toml:"index"`    // index db path
+	Mirror   string   `toml:"mirror"`   // where remote transcripts are mirrored
+	Host     string   `toml:"host"`     // label for this machine; default short hostname
+	Redact   []string `toml:"redact"`   // extra regexes to redact at ingest
+	Defaults *bool    `toml:"defaults"` // index built-in local sources when no [[source]] is set (default true)
+	Sources  []Source `toml:"source"`
+	Remotes  []Remote `toml:"remote"`
 
 	path     string
 	explicit bool
@@ -84,7 +85,11 @@ func Load(path string) (*Config, error) {
 	} else if explicit || !os.IsNotExist(err) {
 		return nil, err
 	}
-	if len(c.Sources) == 0 && !c.explicit {
+	// A config that only adds remotes (or other settings) must not stop indexing this
+	// machine: fall back to the built-in local sources whenever no [[source]] is
+	// configured. An explicit local list still replaces the defaults, and
+	// defaults = false opts out.
+	if len(c.Sources) == 0 && (c.Defaults == nil || *c.Defaults) {
 		c.Sources = Defaults()
 	}
 	return c, c.finish()
@@ -286,8 +291,10 @@ func home() string {
 }
 
 // Example is written by `silt config init`.
-const Example = `# silt config. Delete a [[source]] to stop indexing it; with no file at all,
-# silt indexes whichever of these default locations exist.
+const Example = `# silt indexes the local sources below plus any [[remote]] hosts. Delete a
+# [[source]] to stop indexing it, or set defaults = false to index no local
+# sources at all; with no [[source]] entries, silt indexes whichever built-in
+# locations exist.
 
 # index = "~/.local/share/silt/index.db"
 # mirror = "~/.local/share/silt/mirror"   # rsync target for [[remote]] transcripts
