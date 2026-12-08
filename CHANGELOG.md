@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/sfrieds3/silt/compare/v0.3.0...v0.4.0) (2026-12-08)
+
+
+### Features
+
+* show live progress while indexing ([#8](https://github.com/sfrieds3/silt/issues/8)) ([c9ea840](https://github.com/sfrieds3/silt/commit/c9ea840b1d3e868c8ffc28a828f512f3c70a842e))
+
 ## [0.3.0](https://github.com/sfrieds3/silt/compare/v0.2.0...v0.3.0) (2026-12-08)
 
 
