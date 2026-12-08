@@ -30,7 +30,7 @@ var version = "dev"
 const usage = `silt — search every past coding-agent session.
 
 Usage:
-  silt index [--force] [--quiet]          refresh the index from configured sources
+  silt index [--force] [--dry-run] [--quiet]   refresh the index from configured sources
   silt sync [--remote NAME] [--dry-run] [--verbose] [--json]   rsync remote transcripts into the mirror, then index
   silt sessions [filters] [-n N]          list sessions, newest first
   silt search QUERY [filters] [--role R] [-n N] [--fts]
@@ -179,6 +179,7 @@ func cmdIndex(ctx context.Context, args []string, out io.Writer) error {
 	var g globals
 	fs := newFlags("index", &g)
 	force := fs.Bool("force", false, "re-parse every file")
+	dry := fs.Bool("dry-run", false, "show what would be re-indexed or removed without writing")
 	quiet := fs.Bool("quiet", false, "no output unless errors")
 	if _, err := parse(fs, args); err != nil {
 		return err
@@ -189,25 +190,73 @@ func cmdIndex(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var progress func(ingest.Progress)
 	if !*quiet && !g.json && isTTY(os.Stderr) {
-		progress = indexProgress(os.Stderr)
+		progress = indexProgress(os.Stderr, *dry)
+	}
+	if *dry {
+		st, err := dryIndex(ctx, c, *force, progress)
+		if err != nil {
+			return err
+		}
+		return report(out, g, st, *quiet, true)
 	}
 	st, err := indexOnce(ctx, c, *force, true, progress)
 	if err != nil {
 		return err
 	}
-	return report(out, g, st, *quiet)
+	return report(out, g, st, *quiet, false)
+}
+
+// dryIndex runs the same walk and file-state check as a real pass against a read-only
+// index, so it reports what would be re-indexed or removed without writing.
+func dryIndex(ctx context.Context, c *config.Config, force bool, progress func(ingest.Progress)) (ingest.Stats, error) {
+	s, cleanup, err := openDryRunStore(c)
+	if err != nil {
+		return ingest.Stats{}, err
+	}
+	defer cleanup()
+	ix := &ingest.Indexer{Store: s, Redact: ingest.NewRedactor(c.Redact), Force: force, DryRun: true, Progress: progress}
+	return ix.Run(ctx, ingest.Targets(c)), nil
+}
+
+// openDryRunStore opens the index read-only. Before the first real index there is
+// nothing to read, so an empty temporary store stands in and the walk still reports
+// every file as new without touching the configured index path.
+func openDryRunStore(c *config.Config) (*store.Store, func(), error) {
+	if _, err := os.Stat(c.Index); err == nil {
+		s, err := store.OpenReadOnly(c.Index)
+		if err != nil {
+			return nil, nil, err
+		}
+		return s, func() { s.Close() }, nil
+	} else if !os.IsNotExist(err) {
+		return nil, nil, err
+	}
+	dir, err := os.MkdirTemp("", "silt-dry-run-")
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := store.Open(filepath.Join(dir, "index.db"))
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, nil, err
+	}
+	return s, func() { s.Close(); os.RemoveAll(dir) }, nil
 }
 
 // indexProgress draws one updating status line on a TTY, so a long pass (especially
 // --force) shows it is still working. Each target ends with a final line.
-func indexProgress(w io.Writer) func(ingest.Progress) {
+func indexProgress(w io.Writer, dry bool) func(ingest.Progress) {
 	start := time.Now()
+	verb := "re-indexed"
+	if dry {
+		verb = "would re-index"
+	}
 	return func(p ingest.Progress) {
 		label := p.Host
 		if p.Source != "" {
 			label += "/" + p.Source
 		}
-		line := fmt.Sprintf("indexing %s: %d files, %d re-indexed", label, p.Files, p.Changed)
+		line := fmt.Sprintf("indexing %s: %d files, %d %s", label, p.Files, p.Changed, verb)
 		if p.Sessions > 0 || p.Events > 0 {
 			line += fmt.Sprintf(" (%d sessions, %d events)", p.Sessions, p.Events)
 		}
@@ -252,12 +301,16 @@ func withIndexer(ctx context.Context, c *config.Config, force, wait bool, fn fun
 	return nil
 }
 
-func report(out io.Writer, g globals, st ingest.Stats, quiet bool) error {
+func report(out io.Writer, g globals, st ingest.Stats, quiet, dry bool) error {
 	if g.json {
 		return writeJSON(out, st)
 	}
 	if !quiet || len(st.Errors) > 0 {
-		fmt.Fprintf(out, "scanned %d files: %d re-indexed (%d sessions, %d events), %d removed\n", st.Files, st.Changed, st.Sessions, st.Events, st.Removed)
+		if dry {
+			fmt.Fprintf(out, "scanned %d files: %d would be re-indexed, %d would be removed\n", st.Files, st.Changed, st.Removed)
+		} else {
+			fmt.Fprintf(out, "scanned %d files: %d re-indexed (%d sessions, %d events), %d removed\n", st.Files, st.Changed, st.Sessions, st.Events, st.Removed)
+		}
 	}
 	for _, e := range st.Errors {
 		fmt.Fprintln(os.Stderr, "  error:", e)
@@ -291,7 +344,7 @@ func cmdSync(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var indexProg func(ingest.Progress)
 	if !g.json && isTTY(os.Stderr) {
-		indexProg = indexProgress(os.Stderr)
+		indexProg = indexProgress(os.Stderr, false)
 	}
 	results := sync.Run(ctx, c, opts)
 

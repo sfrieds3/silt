@@ -20,7 +20,7 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 
 | Command | What it does |
 | --- | --- |
-| `silt index [--force]` | Incrementally index configured sources. Only files whose size or mtime changed are re-parsed; deleted transcripts are dropped. |
+| `silt index [--force] [--dry-run]` | Incrementally index configured sources. Only files whose size or mtime changed are re-parsed; deleted transcripts are dropped. `--dry-run` reports what would be re-indexed or removed without writing, which is useful before `--force` or after changing include/exclude rules. |
 | `silt sync [--remote NAME] [--dry-run] [--verbose] [--json]` | Rsync transcripts from `[[remote]]` hosts into the local mirror, then index. |
 | `silt sessions [filters] [-n N]` | List sessions newest first, with title, first prompt, project, and event count. |
 | `silt search QUERY [filters] [--role R] [--fts]` | bm25-ranked FTS5 search with snippets. Words are stemmed and stopwords dropped. If not every term matches, it falls back to matching any term. `--fts` passes raw FTS5 syntax (`NEAR`, `OR`, `"phrase"`, `prefix*`). |
