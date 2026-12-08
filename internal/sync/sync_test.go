@@ -181,3 +181,35 @@ func TestResultState(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveMirrorFilesStaysInsideMirror(t *testing.T) {
+	mirror := t.TempDir()
+	inside := filepath.Join(mirror, "box/pi/demo/s1.jsonl")
+	outside := filepath.Join(t.TempDir(), "local.jsonl")
+	for _, p := range []string{inside, outside} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, errs := RemoveMirrorFiles(mirror, []string{inside, outside}, true); n != 1 || len(errs) > 0 {
+		t.Fatalf("dry run = %d %v, want 1", n, errs)
+	}
+	if _, err := os.Stat(inside); err != nil {
+		t.Fatalf("dry run removed %s: %v", inside, err)
+	}
+	if n, errs := RemoveMirrorFiles(mirror, []string{inside, outside}, false); n != 1 || len(errs) > 0 {
+		t.Fatalf("remove = %d %v, want 1", n, errs)
+	}
+	if _, err := os.Stat(inside); !os.IsNotExist(err) {
+		t.Errorf("mirrored file survived: %v", err)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Errorf("local transcript outside the mirror was touched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mirror, "box/pi/demo")); !os.IsNotExist(err) {
+		t.Errorf("empty mirror directories were not cleaned up: %v", err)
+	}
+}

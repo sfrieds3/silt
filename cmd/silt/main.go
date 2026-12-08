@@ -43,6 +43,8 @@ Usage:
   silt sql "SELECT ..."                    read-only SQL (silt schema for tables)
   silt schema                              print the SQL schema
   silt stats                               sessions/events per host and source
+  silt prune --older-than 90d [filters] [--mirror] [--dry-run]
+                                          drop old sessions from the index (optionally mirrored files)
   silt mcp [--refresh] [--refresh-interval DUR]  MCP server on stdio (tools: silt_search/grep/sql)
   silt config [init|path|show]             manage ~/.config/silt/config.toml
   silt version
@@ -112,6 +114,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return nil
 	case "stats":
 		return cmdStats(ctx, rest, out)
+	case "prune":
+		return cmdPrune(ctx, rest, out)
 	case "mcp":
 		return cmdMCP(ctx, rest)
 	case "config":
@@ -916,6 +920,94 @@ func debounce(every time.Duration) func() bool {
 		last = time.Now()
 		return true
 	}
+}
+
+// pruneJSON is the machine-readable prune summary.
+type pruneJSON struct {
+	OlderThan   string   `json:"older_than"`
+	DryRun      bool     `json:"dry_run,omitempty"`
+	Sessions    int      `json:"sessions"`
+	Events      int      `json:"events"`
+	Files       int      `json:"files"`
+	MirrorFiles int      `json:"mirror_files,omitempty"`
+	Errors      []string `json:"errors,omitempty"`
+}
+
+func cmdPrune(ctx context.Context, args []string, out io.Writer) error {
+	var g globals
+	var f query.Filter
+	fs := newFlags("prune", &g)
+	fs.StringVar(&f.Project, "project", "", "project dir, '.' for cwd, or 'all'")
+	fs.StringVar(&f.Host, "host", "", "host label")
+	fs.StringVar(&f.Source, "source", "", "source name")
+	fs.StringVar(&f.Kind, "kind", "", "main|subagent|side")
+	older := fs.String("older-than", "", "required; e.g. 90d, 2w, or 2026-01-31")
+	mirror := fs.Bool("mirror", false, "also delete the mirrored transcript files")
+	dry := fs.Bool("dry-run", false, "report what would be pruned")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*older) == "" {
+		return errors.New("usage: silt prune --older-than 90d [--project DIR] [--host H] [--mirror] [--dry-run]")
+	}
+	normProject(&f)
+	c, err := loadCfg(g)
+	if err != nil {
+		return err
+	}
+	unlock, err := store.Lock(c.Index, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := store.Open(c.Index)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	res, err := (query.Q{DB: s.DB}).Prune(ctx, query.PruneOpts{Filter: f, OlderThan: *older, DryRun: *dry})
+	if err != nil {
+		return err
+	}
+	doc := pruneJSON{OlderThan: *older, DryRun: *dry, Sessions: res.Sessions, Events: res.Events, Files: res.Files}
+	if *mirror {
+		n, errs := sync.RemoveMirrorFiles(c.Mirror, res.Paths, *dry)
+		doc.MirrorFiles = n
+		for _, e := range errs {
+			doc.Errors = append(doc.Errors, e.Error())
+		}
+	}
+	if g.json {
+		if err := writeJSON(out, doc); err != nil {
+			return err
+		}
+	} else {
+		verb := "pruned"
+		if *dry {
+			verb = "would prune"
+		}
+		if res.Sessions == 0 {
+			fmt.Fprintln(out, "nothing to prune")
+		} else {
+			fmt.Fprintf(out, "%s %d %s (%d events) from %d %s\n", verb, res.Sessions, plural(res.Sessions, "session"), res.Events, res.Files, plural(res.Files, "file"))
+		}
+		if *mirror {
+			mverb := "deleted"
+			if *dry {
+				mverb = "would delete"
+			}
+			fmt.Fprintf(out, "%s %d mirrored %s\n", mverb, doc.MirrorFiles, plural(doc.MirrorFiles, "transcript"))
+		} else if res.Sessions > 0 {
+			fmt.Fprintln(out, "index only; source transcripts are untouched (pass --mirror to delete mirrored copies)")
+		}
+		for _, e := range doc.Errors {
+			fmt.Fprintln(os.Stderr, "  error:", e)
+		}
+	}
+	if len(doc.Errors) > 0 {
+		return fmt.Errorf("%d mirrored file(s) could not be deleted", len(doc.Errors))
+	}
+	return nil
 }
 
 func cmdMCP(ctx context.Context, args []string) error {

@@ -32,6 +32,7 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt export SESSION [--around SEQ] [-C N] [--from/--to SEQ] [--format md]` | Render a session or window as a compact Markdown digest for handoff: messages, tool calls, error results, summaries, and timestamps, without successful tool output or harness bookkeeping. |
 | `silt sql "SELECT …"` | Read-only SQL. See `silt schema`. |
 | `silt stats` | Sessions and events per host and source. |
+| `silt prune --older-than 90d [filters] [--mirror] [--dry-run]` | Drop old sessions from the index, with the usual `--project`/`--host`/`--source`/`--kind` filters. The index is a cache, so source transcripts stay; `--mirror` also deletes the matching mirrored files, and `--dry-run` only reports what would go. |
 | `silt mcp [--refresh] [--refresh-interval DUR]` | MCP server on stdio with `silt_search`, `silt_grep`, `silt_sql`, and `silt_stats`, plus the `search-read-refine` and `session-recap` prompts and the `silt://sessions` resources. `silt_sql` includes recipes for browsing sessions and reading a session window in `silt schema`. `--refresh` re-indexes incrementally before tool calls, throttled by `refresh_interval` (config, default `30s`; `--refresh-interval` overrides it, `0s` re-indexes every call). |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
 
