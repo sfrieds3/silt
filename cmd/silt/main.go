@@ -45,6 +45,7 @@ Usage:
   silt version
 
 Filters: --project DIR|all|. (default all)  --host H  --source S  --kind main|subagent|side
+         --tool T  --model M  --branch B  --cwd DIR
          --since 7d|2026-01-31  --until ...  --session ID  --exclude-session ID
 Global:  --config PATH  --index PATH  --json
 `
@@ -122,6 +123,10 @@ func filterFlags(fs *flag.FlagSet, f *query.Filter) {
 	fs.StringVar(&f.Host, "host", "", "host label")
 	fs.StringVar(&f.Source, "source", "", "source name")
 	fs.StringVar(&f.Kind, "kind", "", "main|subagent|side")
+	fs.StringVar(&f.Tool, "tool", "", "event tool, e.g. bash or edit")
+	fs.StringVar(&f.Model, "model", "", "model id")
+	fs.StringVar(&f.Branch, "branch", "", "git branch")
+	fs.StringVar(&f.Cwd, "cwd", "", "working directory ('.' for cwd)")
 	fs.StringVar(&f.Since, "since", "", "e.g. 7d or 2026-01-31")
 	fs.StringVar(&f.Until, "until", "", "e.g. 2026-02-01")
 	fs.StringVar(&f.Session, "session", "", "session id")

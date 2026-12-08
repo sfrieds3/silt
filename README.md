@@ -32,7 +32,7 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt mcp [--refresh]` | MCP server on stdio with `silt_sessions`, `silt_search`, `silt_grep`, `silt_read`, and `silt_sql`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
 
-**Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.
+**Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--tool`, `--model`, `--branch`, `--cwd`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.
 
 ## Using it from agents
 
