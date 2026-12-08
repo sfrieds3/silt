@@ -89,6 +89,39 @@ END;
 CREATE TRIGGER IF NOT EXISTS events_ad AFTER DELETE ON events BEGIN
   INSERT INTO events_fts(events_fts, rowid, text, tool) VALUES ('delete', old.rowid, old.text, coalesce(old.tool, ''));
 END;
+
+-- Convenience views for common agent queries. They pre-join event rows to session
+-- metadata so callers do not repeat the same joins.
+CREATE VIEW IF NOT EXISTS v_user_messages AS
+SELECT e.session_id, e.seq, e.ts, e.text,
+       s.project, s.branch, s.kind, s.title, s.cwd, s.ended_at
+FROM events e JOIN sessions s ON s.id = e.session_id
+WHERE e.kind = 'message' AND e.role = 'user';
+CREATE VIEW IF NOT EXISTS v_assistant_messages AS
+SELECT e.session_id, e.seq, e.ts, e.text,
+       s.project, s.branch, s.kind, s.title, s.cwd, s.ended_at
+FROM events e JOIN sessions s ON s.id = e.session_id
+WHERE e.kind = 'message' AND e.role = 'assistant';
+CREATE VIEW IF NOT EXISTS v_tool_calls AS
+SELECT e.session_id, e.seq, e.ts, e.tool, e.text AS call,
+       s.project, s.branch, s.kind, s.title, s.cwd, s.ended_at
+FROM events e JOIN sessions s ON s.id = e.session_id
+WHERE e.kind = 'tool_call';
+CREATE VIEW IF NOT EXISTS v_tool_results AS
+SELECT e.session_id, e.seq, e.ts, e.tool, e.text AS result,
+       s.project, s.branch, s.kind, s.title, s.cwd, s.ended_at
+FROM events e JOIN sessions s ON s.id = e.session_id
+WHERE e.kind = 'tool_result';
+CREATE VIEW IF NOT EXISTS v_edits AS
+SELECT e.session_id, e.seq, e.ts, e.tool, e.text AS edit,
+       s.project, s.branch, s.kind, s.title, s.cwd, s.ended_at
+FROM events e JOIN sessions s ON s.id = e.session_id
+WHERE e.kind = 'tool_call' AND e.tool IN ('edit','write','Edit','Write','multi_edit');
+CREATE VIEW IF NOT EXISTS v_files AS
+SELECT f.id, f.host, f.source, f.path, f.size, f.mtime, f.indexed_at,
+       count(s.id) AS sessions, coalesce(sum(s.n_events), 0) AS events
+FROM files f LEFT JOIN sessions s ON s.file_id = f.id
+GROUP BY f.id;
 `
 
 // Store wraps the index database.
