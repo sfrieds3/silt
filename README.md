@@ -24,10 +24,11 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt sync [--remote NAME] [--dry-run] [--verbose] [--json]` | Rsync transcripts from `[[remote]]` hosts into the local mirror, then index. |
 | `silt sessions [filters] [-n N]` | List sessions newest first, with title, first prompt, project, and event count. |
 | `silt search QUERY [filters] [--role R] [--fts]` | bm25-ranked FTS5 search with snippets. Words are stemmed and stopwords dropped. If not every term matches, it falls back to matching any term. `--fts` passes raw FTS5 syntax (`NEAR`, `OR`, `"phrase"`, `prefix*`). |
+| `silt grep PATTERN [filters] [--role R] [-n N]` | Regular-expression search over event text with the same filters and snippet output as search. Go RE2 syntax (no backreferences or lookaround); useful for error strings, file paths, and identifiers that stem poorly. Runs with a 20-second timeout. |
 | `silt read SESSION [--around SEQ] [-C N] [--from/--to SEQ] [--raw]` | Read a window of a session in order. `--raw` adds the verbatim transcript JSON. |
 | `silt sql "SELECT …"` | Read-only SQL. See `silt schema`. |
 | `silt stats` | Sessions and events per host and source. |
-| `silt mcp [--refresh]` | MCP server on stdio with `silt_sessions`, `silt_search`, `silt_read`, and `silt_sql`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
+| `silt mcp [--refresh]` | MCP server on stdio with `silt_sessions`, `silt_search`, `silt_grep`, `silt_read`, and `silt_sql`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
 
 **Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.

@@ -16,7 +16,7 @@ var Version = "dev"
 const instructions = `silt indexes past coding-agent sessions (Pi, Claude Code, Codex, and others, across machines).
 Search it before asking the user to repeat context, when they refer to earlier work, or when you need
 a past decision, command, error, or fix. Typical loop: silt_search → silt_read around a hit → refine.
-Use silt_sessions to browse by project/date, silt_sql for counts and joins.`
+Use silt_sessions to browse by project/date, silt_grep for regex patterns, silt_sql for counts and joins.`
 
 type sessionsArgs struct {
 	query.Filter
@@ -26,6 +26,11 @@ type sessionsArgs struct {
 type searchArgs struct {
 	Query string `json:"query" jsonschema:"words to find; all must match (stemmed). Set raw_fts for FTS5 syntax"`
 	query.SearchOpts
+}
+
+type grepArgs struct {
+	Pattern string `json:"pattern" jsonschema:"Go regular expression (RE2: no backreferences or lookaround)"`
+	query.GrepOpts
 }
 
 type readArgs struct {
@@ -62,6 +67,14 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 		func(ctx context.Context, _ *mcp.CallToolRequest, a searchArgs) (*mcp.CallToolResult, any, error) {
 			pre(ctx)
 			hits, err := q.Search(ctx, a.Query, a.SearchOpts)
+			return result(hits, err)
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "silt_grep", Annotations: ro,
+		Description: "Regular-expression search over every message, tool call, and tool result in past sessions, with the same filters and snippet/session output as silt_search. Use for error strings, file paths, and identifiers that stem poorly. Go RE2 syntax; 20s timeout."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a grepArgs) (*mcp.CallToolResult, any, error) {
+			pre(ctx)
+			hits, err := q.Grep(ctx, a.Pattern, a.GrepOpts)
 			return result(hits, err)
 		})
 

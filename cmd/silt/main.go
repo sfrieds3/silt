@@ -34,11 +34,12 @@ Usage:
   silt sync [--remote NAME] [--dry-run] [--verbose] [--json]   rsync remote transcripts into the mirror, then index
   silt sessions [filters] [-n N]          list sessions, newest first
   silt search QUERY [filters] [--role R] [-n N] [--fts]
+  silt grep PATTERN [filters] [--role R] [-n N]
   silt read SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--raw]
   silt sql "SELECT ..."                    read-only SQL (silt schema for tables)
   silt schema                              print the SQL schema
   silt stats                               sessions/events per host and source
-  silt mcp [--refresh]                     MCP server on stdio (tools: silt_sessions/search/read/sql)
+  silt mcp [--refresh]                     MCP server on stdio (tools: silt_sessions/search/grep/read/sql)
   silt config [init|path|show]             manage ~/.config/silt/config.toml
   silt version
 
@@ -86,6 +87,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return cmdSessions(ctx, rest, out)
 	case "search", "s":
 		return cmdSearch(ctx, rest, out)
+	case "grep", "g":
+		return cmdGrep(ctx, rest, out)
 	case "read", "show":
 		return cmdRead(ctx, rest, out)
 	case "sql", "query":
@@ -576,6 +579,39 @@ func cmdSearch(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer done()
 	hits, err := q.Search(ctx, strings.Join(pos, " "), o)
+	if err != nil || g.json {
+		return orJSON(out, hits, err)
+	}
+	for _, h := range hits {
+		fmt.Fprintf(out, "%s  %s #%d  %s%s\n    %s\n", day(h.TS), h.Session, h.Seq, h.Role, toolSuffix(h.Tool), oneLine(h.Snippet, 220))
+	}
+	if len(hits) == 0 {
+		fmt.Fprintln(out, "no matches")
+	}
+	return nil
+}
+
+func cmdGrep(ctx context.Context, args []string, out io.Writer) error {
+	var g globals
+	var o query.GrepOpts
+	fs := newFlags("grep", &g)
+	filterFlags(fs, &o.Filter)
+	fs.StringVar(&o.Role, "role", "", "user|assistant|tool|system")
+	fs.IntVar(&o.Limit, "n", 20, "limit")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		return errors.New("usage: silt grep PATTERN")
+	}
+	normProject(&o.Filter)
+	q, done, err := openRO(g)
+	if err != nil {
+		return err
+	}
+	defer done()
+	hits, err := q.Grep(ctx, strings.Join(pos, " "), o)
 	if err != nil || g.json {
 		return orJSON(out, hits, err)
 	}
