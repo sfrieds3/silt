@@ -177,3 +177,21 @@ func TestInvalidSiltConfig(t *testing.T) {
 	wantCheck(t, checks, "config", Fail, path)
 	wantCheck(t, checks, "schema", Skip)
 }
+
+func TestConfigCheck(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+	c := &config.Config{Sources: []config.Source{
+		{Name: "present", Adapter: "pi", Root: dir},
+		{Name: "gone", Adapter: "pi", Root: missing},
+		{Name: "off", Adapter: "pi", Root: missing, Disable: true},
+		{Name: "exporter", Adapter: "command", Command: []string{"silt-test-no-such-binary"}},
+	}}
+	check := checkConfig(c)
+	wantCheck(t, []Check{check}, "config", Fail, "source gone", "source exporter", "silt-test-no-such-binary")
+	if strings.Contains(check.Detail, "source off") {
+		t.Errorf("disabled source reported: %q", check.Detail)
+	}
+	c.Sources = c.Sources[:1]
+	wantCheck(t, []Check{checkConfig(c)}, "config", Pass, "built-in defaults")
+}
