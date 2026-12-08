@@ -294,3 +294,61 @@ func TestLockNonBlocking(t *testing.T) {
 		u()
 	}
 }
+
+func TestResume(t *testing.T) {
+	ctx := context.Background()
+	c, _, _ := setup(t)
+	index(t, c)
+	q := ro(t, c)
+
+	info, err := q.Resume(ctx, "sess-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Session != "box/pi/sess-a" || info.Agent != "pi" || info.Cwd != "/work/demo-app" || info.Command != "pi --session sess-a" {
+		t.Fatalf("resume: %+v", info)
+	}
+	// a unique native-id prefix resolves like read
+	if info, err := q.Resume(ctx, "sess-b"); err != nil || info.Command != "pi --session sess-b" {
+		t.Fatalf("prefix resume: %v %+v", err, info)
+	}
+	if _, err := q.Resume(ctx, "nope"); err == nil {
+		t.Fatal("unknown session should error")
+	}
+
+	// an unrecognized source explains itself instead of guessing an agent
+	c2, _, _ := setup(t)
+	c2.Sources[0].Name = "logs"
+	index(t, c2)
+	q2 := ro(t, c2)
+	info, err = q2.Resume(ctx, "sess-a")
+	if err != nil || info.Command != "" || info.Note == "" {
+		t.Fatalf("unknown source: %v %+v", err, info)
+	}
+}
+
+func TestAgentForSource(t *testing.T) {
+	for source, want := range map[string]string{
+		"pi": "pi", "pi-side": "pi", "claude": "claude", "claude-code": "claude",
+		"codex": "codex", "work-claude": "claude", "logs": "", "pipeline": "",
+	} {
+		if got := query.AgentForSource(source); got != want {
+			t.Errorf("AgentForSource(%q) = %q, want %q", source, got, want)
+		}
+	}
+}
+
+func TestResumeCommand(t *testing.T) {
+	for _, tc := range []struct{ agent, id, want string }{
+		{"pi", "abc-1", "pi --session abc-1"},
+		{"claude", "abc-1", "claude --resume abc-1"},
+		{"codex", "abc-1", "codex resume abc-1"},
+		{"pi", "weird id", "pi --session 'weird id'"},
+		{"unknown", "abc", ""},
+		{"pi", "", ""},
+	} {
+		if got := query.ResumeCommand(tc.agent, tc.id); got != tc.want {
+			t.Errorf("ResumeCommand(%q, %q) = %q, want %q", tc.agent, tc.id, got, tc.want)
+		}
+	}
+}

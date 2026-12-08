@@ -37,6 +37,7 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 "$silt" search "parser panic" --json | grep -q '"session": "ci/pi/smoke-1"' || fail "search"
 "$silt" sessions --project /work/demo-app --json | grep -q '"events": 4' || fail "sessions"
 "$silt" read smoke-1 --around 3 -C 1 | grep -q 'index out of range' || fail "read"
+"$silt" resume smoke-1 | grep -q 'pi --session smoke-1' || fail "resume"
 [[ $("$silt" sql "SELECT count(*) FROM events" --json | tr -d ' \n') == *'"rows":[[4]]'* ]] || fail "sql"
 if "$silt" sql "DELETE FROM events" 2>/dev/null; then fail "sql must be read-only"; fi
 
