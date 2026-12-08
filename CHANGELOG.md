@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/sfrieds3/silt/compare/v0.5.0...v0.6.0) (2026-12-08)
+
+
+### Features
+
+* **ingest:** parse appended transcript lines incrementally ([#12](https://github.com/sfrieds3/silt/issues/12)) ([853292d](https://github.com/sfrieds3/silt/commit/853292d303a2f7cfa279fc8c8d2f9145e7028f84))
+
+
+### Bug Fixes
+
+* keep local sources when a config only adds remotes ([#51](https://github.com/sfrieds3/silt/issues/51)) ([9ddd255](https://github.com/sfrieds3/silt/commit/9ddd25551a2a36ec4b148be759f7bee8b3dca19b))
+
 ## [0.5.0](https://github.com/sfrieds3/silt/compare/v0.4.0...v0.5.0) (2026-12-08)
 
 
