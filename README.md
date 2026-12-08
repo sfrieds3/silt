@@ -21,7 +21,7 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | Command | What it does |
 | --- | --- |
 | `silt index [--force]` | Incrementally index configured sources. Only files whose size or mtime changed are re-parsed; deleted transcripts are dropped. |
-| `silt sync [--remote NAME] [--dry-run]` | Rsync transcripts from `[[remote]]` hosts into the local mirror, then index. |
+| `silt sync [--remote NAME] [--dry-run] [--verbose] [--json]` | Rsync transcripts from `[[remote]]` hosts into the local mirror, then index. |
 | `silt sessions [filters] [-n N]` | List sessions newest first, with title, first prompt, project, and event count. |
 | `silt search QUERY [filters] [--role R] [--fts]` | bm25-ranked FTS5 search with snippets. Words are stemmed and stopwords dropped. If not every term matches, it falls back to matching any term. `--fts` passes raw FTS5 syntax (`NEAR`, `OR`, `"phrase"`, `prefix*`). |
 | `silt read SESSION [--around SEQ] [-C N] [--from/--to SEQ] [--raw]` | Read a window of a session in order. `--raw` adds the verbatim transcript JSON. |
@@ -99,7 +99,7 @@ name = "box"
 
 An explicit root that doesn't exist on the remote is an error, not a skip. `silt config show` lists every remote source and marks the defaults.
 
-`silt sync` runs `rsync -a` into `~/.local/share/silt/mirror/<remote>/<source>/`, then indexes. ssh runs in `BatchMode`, so it needs key auth; set `SILT_SSH` to use a different ssh command for both the check and rsync. It never deletes anything from the mirror, so history pruned on the remote survives locally. Session ids are `host/source/native_id`, so machines never collide. The mirror is plain files, so `rg` works on it too. Run it from cron or launchd for continuous sync. The remote only needs rsync and ssh, not silt.
+`silt sync` runs `rsync -a` into `~/.local/share/silt/mirror/<remote>/<source>/`, then indexes. It prints one line per source (status, new transcripts and bytes, elapsed time) and one index line per host; `--verbose` adds the rsync command and raw output, and `--json` emits the same summary for scripts or launchd. ssh runs in `BatchMode`, so it needs key auth; set `SILT_SSH` to use a different ssh command for both the check and rsync. It never deletes anything from the mirror, so history pruned on the remote survives locally. Session ids are `host/source/native_id`, so machines never collide. The mirror is plain files, so `rg` works on it too. Run it from cron or launchd for continuous sync. The remote only needs rsync and ssh, not silt.
 
 ## Design
 
