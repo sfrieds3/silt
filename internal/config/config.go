@@ -18,8 +18,8 @@ type Source struct {
 	Name    string            `toml:"name"`
 	Adapter string            `toml:"adapter"`
 	Root    string            `toml:"root"`    // directory walked recursively
-	Include []string          `toml:"include"` // basename globs; default *.jsonl
-	Exclude []string          `toml:"exclude"` // path substrings or basename globs to skip
+	Include []string          `toml:"include"` // globs relative to root; default *.jsonl
+	Exclude []string          `toml:"exclude"` // globs relative to root to skip
 	Command []string          `toml:"command"` // adapter=command: run this, read normalized NDJSON from stdout
 	Fields  map[string]string `toml:"fields"`  // adapter=generic-jsonl field map
 	Disable bool              `toml:"disable"`
@@ -146,7 +146,7 @@ func (c *Config) finish() error {
 			return fmt.Errorf("redact %q: %w", r, err)
 		}
 	}
-	// SILT_EXCLUDE (comma-separated path substrings or globs) is appended to every source's
+	// SILT_EXCLUDE (comma-separated globs) is appended to every source's
 	// exclude list, e.g. to build an eval index that omits the sessions where answers were written.
 	var extra []string
 	for _, x := range strings.Split(os.Getenv("SILT_EXCLUDE"), ",") {

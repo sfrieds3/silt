@@ -52,7 +52,7 @@ The MCP server's instructions tell the agent to search before asking you to repe
 
 With no config file, silt indexes whichever of these exist: `~/.pi/agent/sessions`, `~/.pi/agent/side-sessions`, Pi subagent runs under `~/.pi/scratch/subagents`, `~/.claude/projects`, and `~/.codex/sessions`. Run `silt config init` to write `~/.config/silt/config.toml` (override with `SILT_CONFIG`), then edit it. The config usually names your own machines and paths, so keep it out of public repositories.
 
-Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recursively. Optional settings are `include` and `exclude` globs; the default include is `*.jsonl`.
+Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recursively. Optional settings are `include` and `exclude` globs, matched against the path relative to `root`; the default include is `*.jsonl`. A pattern without a slash matches the file name at any depth (`*.jsonl`), a pattern with a slash is anchored at the root (`logs/*.jsonl`), and `**` matches any number of directories (`**/private/**`). Excludes win over includes.
 
 | Adapter | Reads |
 | --- | --- |
@@ -62,7 +62,7 @@ Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recu
 | `generic-jsonl` | Any JSONL. `fields = { session = "sid", ts = "time", role = "msg.role", text = "msg.content", tool = "tool", cwd = "cwd", title = "title" }`, where values are dotted paths. Unmapped fields use those default names. Text may be a string or a list of `{type: text}` blocks. |
 | `command` | Runs `command = [...]` and reads NDJSON from stdout in the `generic-jsonl` default shape. Use it for anything that isn't a file: databases, APIs, shell history. Re-indexed when the output changes. |
 
-`SILT_EXCLUDE` (comma-separated path substrings or globs) adds exclusions to every source, which is useful for building a separate index with `SILT_INDEX` that omits particular sessions, as an eval does to hide its answer key.
+`SILT_EXCLUDE` (comma-separated globs, with the same semantics as `exclude`) adds exclusions to every source, which is useful for building a separate index with `SILT_INDEX` that omits particular sessions, as an eval does to hide its answer key.
 
 Built-in redaction masks common token formats (API keys, GitHub, GitLab, and Slack tokens, AWS keys, bearer tokens, private keys, `password=…`) before text reaches the index. Add your own patterns with `redact = ['regex', …]`. The raw transcripts are not modified. `silt read --raw` shows the raw line, so treat the index and its output as private.
 

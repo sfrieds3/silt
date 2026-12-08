@@ -35,12 +35,13 @@ func NewGeneric(fields map[string]string) (Generic, error) {
 	return Generic{fields: f}, nil
 }
 
-func (g Generic) Parse(path string, r io.Reader) ([]model.Parsed, error) {
+func (g Generic) Parse(path string, r io.Reader) (Result, error) {
 	order := []string{}
 	by := map[string]*model.Parsed{}
+	skipped := 0
 	err := eachLine(r, func(seq int, off int64, line []byte) {
 		var rec map[string]any
-		if json.Unmarshal(line, &rec) != nil {
+		if !decodeLine(line, &rec, &skipped) {
 			return
 		}
 		sid := str(dig(rec, g.fields["session"]))
@@ -94,7 +95,7 @@ func (g Generic) Parse(path string, r io.Reader) ([]model.Parsed, error) {
 	for _, k := range order {
 		out = append(out, *by[k])
 	}
-	return out, err
+	return Result{Parsed: out, Skipped: skipped}, err
 }
 
 func dig(rec map[string]any, path string) any {

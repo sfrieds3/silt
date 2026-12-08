@@ -33,11 +33,12 @@ type codexPayload struct {
 	} `json:"git"`
 }
 
-func (Codex) Parse(path string, r io.Reader) ([]model.Parsed, error) {
+func (Codex) Parse(path string, r io.Reader) (Result, error) {
 	p := model.Parsed{Session: model.Session{NativeID: strings.TrimPrefix(stem(path), "rollout-"), Kind: "main"}}
+	skipped := 0
 	err := eachLine(r, func(seq int, off int64, line []byte) {
 		var e codexEntry
-		if json.Unmarshal(line, &e) != nil {
+		if !decodeLine(line, &e, &skipped) {
 			return
 		}
 		var pl codexPayload
@@ -103,7 +104,7 @@ func (Codex) Parse(path string, r io.Reader) ([]model.Parsed, error) {
 		}
 		p.Events = appendNonEmpty(p.Events, ev)
 	})
-	return []model.Parsed{p}, err
+	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, err
 }
 
 func appendNonEmpty(evs []model.Event, ev model.Event) []model.Event {
