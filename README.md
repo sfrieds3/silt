@@ -72,13 +72,34 @@ Built-in redaction masks common token formats (API keys, GitHub, GitLab, and Sla
 [[remote]]
 name = "box"              # host label stored with every session from this machine
 ssh = "user@box"          # any ssh destination or ~/.ssh/config alias (default: name)
-  [[remote.source]]
-  name = "pi"
-  adapter = "pi"
-  root = "~/.pi/agent/sessions"
 ```
 
-`silt sync` runs `rsync -a` over ssh (`BatchMode`, so it needs key auth) into `~/.local/share/silt/mirror/<remote>/<source>/`, then indexes. It never deletes anything from the mirror, so history pruned on the remote survives locally. Session ids are `host/source/native_id`, so machines never collide. The mirror is plain files, so `rg` works on it too. Run it from cron or launchd for continuous sync. The remote only needs rsync and ssh, not silt.
+That's all most machines need. With no `[[remote.source]]`, silt syncs the same default locations it indexes locally: `~/.pi/agent/sessions`, `~/.pi/agent/side-sessions`, `~/.pi/scratch/subagents`, `~/.claude/projects`, and `~/.codex/sessions`, all relative to the remote user's home. One ssh call per remote first checks which of those directories exist, and missing ones are skipped. A box with only Claude Code installed just syncs Claude Code.
+
+Add `[[remote.source]]` entries to change that:
+
+```toml
+[[remote]]
+name = "box"
+# defaults = false        # sync only the sources listed below
+
+  [[remote.source]]       # override one default by name: root, include, exclude, adapter
+  name = "pi"
+  root = "/srv/agent/pi-sessions"
+
+  [[remote.source]]       # skip one default
+  name = "codex"
+  disable = true
+
+  [[remote.source]]       # add another location
+  name = "demo-agent"
+  adapter = "generic-jsonl"
+  root = "~/.demo-agent/logs"
+```
+
+An explicit root that doesn't exist on the remote is an error, not a skip. `silt config show` lists every remote source and marks the defaults.
+
+`silt sync` runs `rsync -a` into `~/.local/share/silt/mirror/<remote>/<source>/`, then indexes. ssh runs in `BatchMode`, so it needs key auth; set `SILT_SSH` to use a different ssh command for both the check and rsync. It never deletes anything from the mirror, so history pruned on the remote survives locally. Session ids are `host/source/native_id`, so machines never collide. The mirror is plain files, so `rg` works on it too. Run it from cron or launchd for continuous sync. The remote only needs rsync and ssh, not silt.
 
 ## Design
 

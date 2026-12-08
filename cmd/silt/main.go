@@ -242,12 +242,18 @@ func cmdSync(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("no [[remote]] in %s (see silt config init)", c.Path())
 	}
 	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
-	failed := 0
+	failed, synced := 0, 0
 	for _, r := range sync.Run(ctx, c, *remote, *dry, logf) {
-		if r.Err != nil {
+		switch {
+		case r.Err != nil:
 			failed++
 			fmt.Fprintf(os.Stderr, "  %s/%s: %v\n", r.Remote, r.Source, r.Err)
+		case !r.Skipped:
+			synced++
 		}
+	}
+	if synced == 0 && failed == 0 {
+		fmt.Fprintln(os.Stderr, "silt: nothing to sync (no matching remote, or no transcript directories found there)")
 	}
 	if !*dry && !*noIndex {
 		st, err := indexOnce(ctx, c, false, true)
@@ -259,7 +265,7 @@ func cmdSync(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d remote source(s) failed to sync", failed)
+		return fmt.Errorf("%d remote sync(s) failed", failed)
 	}
 	return nil
 }
@@ -489,12 +495,22 @@ func cmdConfig(args []string, out io.Writer) error {
 			src = c.Path()
 		}
 		fmt.Fprintf(out, "config: %s\nindex:  %s\nmirror: %s\nhost:   %s\n", src, c.Index, c.Mirror, c.Host)
-		for _, t := range ingest.Targets(c) {
-			where := t.Root
-			if t.Source.Adapter == "command" {
-				where = strings.Join(t.Source.Command, " ")
+		for _, s := range c.Sources {
+			where := s.Root
+			if s.Adapter == "command" {
+				where = strings.Join(s.Command, " ")
 			}
-			fmt.Fprintf(out, "  %s/%s (%s): %s\n", t.Host, t.Source.Name, t.Source.Adapter, where)
+			fmt.Fprintf(out, "  %s/%s (%s): %s%s\n", c.Host, s.Name, s.Adapter, where, disabled(s.Disable))
+		}
+		for _, r := range c.Remotes {
+			fmt.Fprintf(out, "remote %s (ssh %s)%s → %s\n", r.Name, r.SSH, disabled(r.Disable), filepath.Join(c.Mirror, r.Name))
+			for _, s := range r.Sources {
+				note := ""
+				if s.Optional {
+					note = " [default; skipped if absent]"
+				}
+				fmt.Fprintf(out, "  %s/%s (%s): %s%s%s\n", r.Name, s.Name, s.Adapter, s.Root, note, disabled(s.Disable))
+			}
 		}
 	default:
 		return fmt.Errorf("usage: silt config [init|path|show]")
@@ -564,4 +580,11 @@ func hostSource(host, source, kind string) string {
 		s += "·" + kind
 	}
 	return s
+}
+
+func disabled(d bool) string {
+	if d {
+		return " (disabled)"
+	}
+	return ""
 }
