@@ -1,11 +1,26 @@
-default: test
+# List available commands.
+default:
+    @just --list
 
+# Build ./bin/silt.
 build:
     go build -o bin/silt ./cmd/silt
 
+# Run the test suite.
 test:
-    go vet ./...
     go test ./...
 
-install:
+# Format check, vet, tests, and the CLI/MCP smoke test (what CI runs).
+check:
+    test -z "$(gofmt -l .)" || (gofmt -l . && false)
+    go vet ./...
+    go test -race ./...
+    scripts/smoke.sh
+
+# Install silt onto PATH and link the skill into ~/.agents/skills and ~/.claude/skills.
+link:
     go install ./cmd/silt
+    mkdir -p ~/.agents/skills ~/.claude/skills
+    ln -sfn "{{justfile_directory()}}/skills/silt" ~/.agents/skills/silt
+    ln -sfn "{{justfile_directory()}}/skills/silt" ~/.claude/skills/silt
+    @echo "installed $(go env GOPATH)/bin/silt; linked ~/.agents/skills/silt, ~/.claude/skills/silt"

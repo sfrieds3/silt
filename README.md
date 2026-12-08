@@ -14,7 +14,7 @@ silt index          # first run indexes everything; later runs only touch change
 silt search "flaky parser test"
 ```
 
-It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is needed. Cross-compile for other machines with `GOOS=linux GOARCH=amd64 go build ./cmd/silt`.
+It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is needed. Each release attaches binaries for Linux and macOS (amd64 and arm64), so another machine can fetch one with `gh release download -R sfrieds3/silt -p 'silt_linux_amd64.tar.gz'`. From a checkout, `just link` installs the binary and links the agent skill into `~/.agents/skills` and `~/.claude/skills`.
 
 ## Commands
 
@@ -89,6 +89,8 @@ ssh = "user@box"          # any ssh destination or ~/.ssh/config alias (default:
 
 ```sh
 mise install          # Go version pinned in mise.toml
-go test ./...
-go build -o bin/silt ./cmd/silt
+just check            # gofmt, vet, race tests, and scripts/smoke.sh, the same as CI
+just build            # ./bin/silt
 ```
+
+CI runs on every push and PR and also cross-compiles each release target with `CGO_ENABLED=0`. Releases come from [release-please](https://github.com/googleapis/release-please). PRs are squash-merged with a Conventional Commit title, release-please opens a release PR, and merging that PR tags `vX.Y.Z`, moves the `vX` and `vX.Y` tags, and attaches the binaries.
