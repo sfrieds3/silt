@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.0](https://github.com/sfrieds3/silt/compare/v0.2.0...v0.3.0) (2026-12-08)
+
+
+### Features
+
+* index agent transcripts for full-text and SQL search ([b12f631](https://github.com/sfrieds3/silt/commit/b12f631ca381f0a44f59c9d1d77a5bbd1d1f2ccb))
+* index Pi subagent runs by default ([0537190](https://github.com/sfrieds3/silt/commit/0537190c546826b5de550d80b0a50125f85b49b0))
+* readable per-source sync summary ([439ccd4](https://github.com/sfrieds3/silt/commit/439ccd4b1d9d6c39328713a79cb95c5d19abe854))
+* SILT_EXCLUDE and non-blocking first index in mcp --refresh ([42ba225](https://github.com/sfrieds3/silt/commit/42ba225983a282237ee326bdf7a5625ac23822a6))
+* sync default agent locations on remotes ([ce2b49d](https://github.com/sfrieds3/silt/commit/ce2b49d4826188470bff4d32ebd265656b1c7a6e))
+
+
+### Bug Fixes
+
+* keep every file's events when a session spans files ([#7](https://github.com/sfrieds3/silt/issues/7)) ([fc88ecb](https://github.com/sfrieds3/silt/commit/fc88ecb29cda7c100a9b0a124e0e8337a53ed7b5))
+* serialize indexers with a lock and replace files atomically ([00575bc](https://github.com/sfrieds3/silt/commit/00575bc1fa69587156f4a7990e54d5bfd11a6049))
+
 ## [0.2.0](https://github.com/sfrieds3/silt/compare/v0.1.0...v0.2.0) (2026-12-08)
 
 
