@@ -239,6 +239,17 @@ func (s *Store) staleWarnings() []string {
 
 func (s *Store) Close() error { return s.DB.Close() }
 
+// Optimize merges the FTS index's segments and refreshes SQLite's planner
+// statistics. Indexing commits one transaction per file, so this belongs after a
+// whole pass rather than after every write.
+func (s *Store) Optimize() error {
+	if _, err := s.DB.Exec(`INSERT INTO events_fts(events_fts) VALUES('optimize')`); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(`PRAGMA optimize`)
+	return err
+}
+
 // FileInfo is the recorded index state for one file.
 type FileInfo struct {
 	ID      int64
