@@ -28,6 +28,27 @@ type Stats struct {
 	Errors                                    []string
 }
 
+func (st *Stats) add(o Stats) {
+	st.Files += o.Files
+	st.Changed += o.Changed
+	st.Removed += o.Removed
+	st.Sessions += o.Sessions
+	st.Events += o.Events
+	st.Errors = append(st.Errors, o.Errors...)
+}
+
+// Progress is a snapshot of the work done on one target so far. Done marks the
+// target's final snapshot, so a display can print it as a completed line.
+type Progress struct {
+	Host, Source            string
+	Files, Changed, Removed int
+	Sessions, Events        int
+	Done                    bool
+}
+
+// progressEvery is the minimum gap between mid-target Progress callbacks.
+const progressEvery = 200 * time.Millisecond
+
 // Target is one concrete source to scan: a local source or a remote source's mirror.
 type Target struct {
 	Host   string
@@ -62,22 +83,57 @@ type Indexer struct {
 	Redact *Redactor
 	Force  bool
 	Log    func(format string, args ...any)
+	// Progress, when set, is called when a target starts, periodically while it is
+	// scanned, and once more when it finishes. Long runs (especially Force, which
+	// re-parses everything) use it to show they are still working.
+	Progress func(Progress)
+
+	now          func() time.Time // test hook; nil means time.Now
+	lastProgress time.Time
 }
 
 // Run indexes every target, removing files that disappeared.
 func (ix *Indexer) Run(ctx context.Context, targets []Target) Stats {
-	var st Stats
+	var total Stats
 	for _, t := range targets {
 		if ctx.Err() != nil {
 			break
 		}
+		var st Stats
+		ix.lastProgress = time.Time{}
+		ix.progress(t, st, false)
 		if t.Source.Adapter == "command" {
 			ix.runCommand(ctx, t, &st)
-			continue
+		} else {
+			ix.runFiles(ctx, t, &st)
 		}
-		ix.runFiles(ctx, t, &st)
+		ix.progress(t, st, true)
+		total.add(st)
 	}
-	return st
+	return total
+}
+
+func (ix *Indexer) clock() time.Time {
+	if ix.now != nil {
+		return ix.now()
+	}
+	return time.Now()
+}
+
+// progress delivers a snapshot, throttling mid-target updates to progressEvery.
+func (ix *Indexer) progress(t Target, st Stats, done bool) {
+	if ix.Progress == nil {
+		return
+	}
+	if !done {
+		now := ix.clock()
+		if !ix.lastProgress.IsZero() && now.Sub(ix.lastProgress) < progressEvery {
+			return
+		}
+		ix.lastProgress = now
+	}
+	ix.Progress(Progress{Host: t.Host, Source: t.Source.Name, Files: st.Files, Changed: st.Changed,
+		Removed: st.Removed, Sessions: st.Sessions, Events: st.Events, Done: done})
 }
 
 func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
@@ -111,6 +167,7 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 		}
 		seen[p] = true
 		st.Files++
+		ix.progress(t, *st, false)
 		id, size, mtime, ok := ix.Store.FileState(t.Host, t.Source.Name, p)
 		if ok && !ix.Force && size == info.Size() && mtime == info.ModTime().UnixNano() {
 			return nil
@@ -132,6 +189,7 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 		if err := ix.write(t, p, id, info.Size(), info.ModTime().UnixNano(), parsed, st); err != nil {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, err))
 		}
+		ix.progress(t, *st, false)
 		return nil
 	})
 	if walkErr != nil && walkErr != filepath.SkipAll && ctx.Err() == nil {

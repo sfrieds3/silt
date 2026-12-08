@@ -184,18 +184,47 @@ func cmdIndex(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := indexOnce(ctx, c, *force, true)
+	var progress func(ingest.Progress)
+	if !*quiet && !g.json && isTTY(os.Stderr) {
+		progress = indexProgress(os.Stderr)
+	}
+	st, err := indexOnce(ctx, c, *force, true, progress)
 	if err != nil {
 		return err
 	}
 	return report(out, g, st, *quiet)
 }
 
+// indexProgress draws one updating status line on a TTY, so a long pass (especially
+// --force) shows it is still working. Each target ends with a final line.
+func indexProgress(w io.Writer) func(ingest.Progress) {
+	start := time.Now()
+	return func(p ingest.Progress) {
+		label := p.Host
+		if p.Source != "" {
+			label += "/" + p.Source
+		}
+		line := fmt.Sprintf("indexing %s: %d files, %d re-indexed", label, p.Files, p.Changed)
+		if p.Sessions > 0 || p.Events > 0 {
+			line += fmt.Sprintf(" (%d sessions, %d events)", p.Sessions, p.Events)
+		}
+		if p.Removed > 0 {
+			line += fmt.Sprintf(", %d removed", p.Removed)
+		}
+		line += " " + time.Since(start).Round(time.Second).String()
+		fmt.Fprintf(w, "\r\033[K%s", line)
+		if p.Done {
+			fmt.Fprintln(w)
+		}
+	}
+}
+
 // indexOnce runs one indexing pass under the index-wide lock. With wait=false it returns
 // store.ErrLocked immediately if another process is indexing (whose pass will be just as fresh).
-func indexOnce(ctx context.Context, c *config.Config, force, wait bool) (ingest.Stats, error) {
+func indexOnce(ctx context.Context, c *config.Config, force, wait bool, progress func(ingest.Progress)) (ingest.Stats, error) {
 	var st ingest.Stats
 	err := withIndexer(ctx, c, force, wait, func(ix *ingest.Indexer) {
+		ix.Progress = progress
 		st = ix.Run(ctx, ingest.Targets(c))
 	})
 	return st, err
@@ -257,6 +286,10 @@ func cmdSync(ctx context.Context, args []string, out io.Writer) error {
 	if !g.json && !*verbose && isTTY(out) && isTTY(os.Stderr) {
 		opts.Progress = func(label string) func() { return spinner(os.Stderr, label) }
 	}
+	var indexProg func(ingest.Progress)
+	if !g.json && isTTY(os.Stderr) {
+		indexProg = indexProgress(os.Stderr)
+	}
 	results := sync.Run(ctx, c, opts)
 
 	failed, synced := 0, 0
@@ -278,7 +311,7 @@ func cmdSync(ctx context.Context, args []string, out io.Writer) error {
 	if g.json {
 		var hosts []hostStats
 		if doIndex {
-			if hosts, err = indexByHost(ctx, c, false, true); err != nil {
+			if hosts, err = indexByHost(ctx, c, false, true, indexProg); err != nil {
 				return err
 			}
 		}
@@ -292,7 +325,7 @@ func cmdSync(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintln(out, "nothing to sync (no matching remote, or no transcript directories found there)")
 	}
 	if doIndex {
-		hosts, err := indexByHost(ctx, c, false, true)
+		hosts, err := indexByHost(ctx, c, false, true, indexProg)
 		if err != nil {
 			return err
 		}
@@ -308,9 +341,10 @@ type hostStats struct {
 	Stats ingest.Stats
 }
 
-func indexByHost(ctx context.Context, c *config.Config, force, wait bool) ([]hostStats, error) {
+func indexByHost(ctx context.Context, c *config.Config, force, wait bool, progress func(ingest.Progress)) ([]hostStats, error) {
 	var out []hostStats
 	err := withIndexer(ctx, c, force, wait, func(ix *ingest.Indexer) {
+		ix.Progress = progress
 		var order []string
 		groups := map[string][]ingest.Target{}
 		for _, t := range ingest.Targets(c) {
@@ -655,7 +689,7 @@ func cmdMCP(ctx context.Context, args []string) error {
 				return
 			}
 			last = time.Now()
-			st, err := indexOnce(ctx, c, false, false)
+			st, err := indexOnce(ctx, c, false, false, nil)
 			if err == store.ErrLocked {
 				return // another process is indexing; its results land in the same db
 			}
