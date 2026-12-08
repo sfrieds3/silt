@@ -163,6 +163,40 @@ func TestMultiFileSessionKeepsEveryFile(t *testing.T) {
 	}
 }
 
+func TestGrep(t *testing.T) {
+	ctx := context.Background()
+	c, _, _ := setup(t)
+	index(t, c)
+	q := ro(t, c)
+
+	// a regex, not stems: matches both "panic" and "panics"
+	hits, err := q.Grep(ctx, `parser pan\w+`, query.GrepOpts{})
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("grep %v %+v", err, hits)
+	}
+	if !strings.Contains(hits[0].Snippet, "«") || !strings.Contains(hits[0].Snippet, "»") {
+		t.Fatalf("snippet not marked: %q", hits[0].Snippet)
+	}
+	// role and project filters are reused from Filter
+	if h, _ := q.Grep(ctx, `parser`, query.GrepOpts{Filter: query.Filter{Project: "/work/demo-app"}, Role: "assistant"}); len(h) != 1 || h[0].Role != "assistant" {
+		t.Fatalf("filtered grep: %+v", h)
+	}
+	if h, _ := q.Grep(ctx, `nothing here`, query.GrepOpts{Filter: query.Filter{Project: "/work/demo-app"}}); len(h) != 0 {
+		t.Fatalf("project filter leaked: %+v", h)
+	}
+	if h, _ := q.Grep(ctx, `e`, query.GrepOpts{Limit: 1}); len(h) != 1 {
+		t.Fatalf("limit: %+v", h)
+	}
+	if _, err := q.Grep(ctx, `(`, query.GrepOpts{}); err == nil {
+		t.Fatal("bad pattern accepted")
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := q.Grep(cancelled, `parser`, query.GrepOpts{}); err == nil {
+		t.Fatal("cancelled context accepted")
+	}
+}
+
 func TestParseTime(t *testing.T) {
 	for _, s := range []string{"7d", "12h", "2026-01-31", "2026-01-31T10:00:00Z"} {
 		if _, err := query.ParseTime(s); err != nil {

@@ -15,7 +15,7 @@ description: Search past coding-agent sessions (Pi, Claude Code, Codex, other ma
 4. **Browse when you don't know the words:** `silt sessions --project . --since 14d`.
 5. **Aggregate with SQL:** `silt schema`, then `silt sql "SELECT …"` (read-only).
 
-Add `--json` for structured output. Use `--fts` for raw FTS5 syntax: `"exact phrase"`, `a OR b`, `NEAR(a b, 10)`, `pref*`.
+Add `--json` for structured output. Use `--fts` for raw FTS5 syntax: `"exact phrase"`, `a OR b`, `NEAR(a b, 10)`, `pref*`. When FTS stems badly or you need a pattern rather than words, use `silt grep 'regex' --project .` (Go RE2 syntax) for error strings, file paths, and identifiers.
 
 ## Useful SQL
 
