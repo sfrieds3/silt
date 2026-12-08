@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS files (
   path TEXT NOT NULL,
   size INTEGER NOT NULL,
   mtime INTEGER NOT NULL,
+  offset INTEGER NOT NULL DEFAULT 0,   -- bytes consumed up to the last complete line
+  next_seq INTEGER NOT NULL DEFAULT 0, -- line index of the next unparsed line
   indexed_at TEXT NOT NULL,
   UNIQUE(host, source, path)
 );
@@ -114,8 +116,24 @@ func Open(path string) (*Store, error) {
 	var v string
 	_ = db.QueryRow(`SELECT value FROM meta WHERE key='schema_version'`).Scan(&v)
 	if v != "" && v != fmt.Sprint(schemaVersion) {
-		db.Close()
-		return nil, fmt.Errorf("index schema %s != %d; delete %s and run `silt index`", v, schemaVersion, path)
+		// The index is a cache rebuilt from transcripts, so an old schema is reset in place
+		// rather than making the user delete it by hand.
+		for _, q := range []string{
+			`DROP TABLE IF EXISTS events_fts`,
+			`DROP TABLE IF EXISTS events`,
+			`DROP TABLE IF EXISTS sessions`,
+			`DROP TABLE IF EXISTS files`,
+			`DROP TABLE IF EXISTS meta`,
+		} {
+			if _, err := db.Exec(q); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("reset index schema: %w", err)
+			}
+		}
+		if _, err := db.Exec(schema); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("recreate schema: %w", err)
+		}
 	}
 	_, _ = db.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)`, fmt.Sprint(schemaVersion))
 	return &Store{DB: db, Path: path}, nil
@@ -136,10 +154,21 @@ func OpenReadOnly(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.DB.Close() }
 
-// FileState returns the recorded size and mtime for a file, or ok=false.
-func (s *Store) FileState(host, source, path string) (id int64, size, mtime int64, ok bool) {
-	err := s.DB.QueryRow(`SELECT id, size, mtime FROM files WHERE host=? AND source=? AND path=?`, host, source, path).Scan(&id, &size, &mtime)
-	return id, size, mtime, err == nil
+// FileInfo is the recorded index state for one file.
+type FileInfo struct {
+	ID      int64
+	Size    int64
+	Mtime   int64
+	Offset  int64 // bytes consumed up to the last complete line
+	NextSeq int   // line index of the next unparsed line
+}
+
+// FileState returns the recorded state for a file, or ok=false.
+func (s *Store) FileState(host, source, path string) (FileInfo, bool) {
+	var fi FileInfo
+	err := s.DB.QueryRow(`SELECT id, size, mtime, offset, next_seq FROM files WHERE host=? AND source=? AND path=?`, host, source, path).
+		Scan(&fi.ID, &fi.Size, &fi.Mtime, &fi.Offset, &fi.NextSeq)
+	return fi, err == nil
 }
 
 // KnownFiles lists files recorded for a host/source.

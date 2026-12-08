@@ -40,8 +40,14 @@ type piEntry struct {
 var piNoise = []string{"timer", "post-compaction", "model-mode"}
 
 func (Pi) Parse(path string, r io.Reader) ([]model.Parsed, error) {
+	ps, _, err := Pi{}.ParseFrom(path, r, Progress{})
+	return ps, err
+}
+
+// ParseFrom resumes a Pi transcript at start.
+func (Pi) ParseFrom(path string, r io.Reader, start Progress) ([]model.Parsed, Progress, error) {
 	p := model.Parsed{Session: model.Session{NativeID: stem(path), Kind: piKind(path)}}
-	err := eachLine(r, func(seq int, off int64, line []byte) {
+	next, err := eachLineAt(r, start, func(seq int, off int64, line []byte) {
 		var e piEntry
 		if json.Unmarshal(line, &e) != nil {
 			return
@@ -99,7 +105,7 @@ func (Pi) Parse(path string, r io.Reader) ([]model.Parsed, error) {
 		}
 		p.Events = append(p.Events, ev)
 	})
-	return []model.Parsed{p}, err
+	return []model.Parsed{p}, next, err
 }
 
 func piMessage(s *model.Session, ev *model.Event, e piEntry) bool {

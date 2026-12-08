@@ -20,6 +20,20 @@ type Adapter interface {
 	Parse(path string, r io.Reader) ([]model.Parsed, error)
 }
 
+// Progress is where parsing stopped: the line index and byte offset of the next line.
+// Seq counts every line, including blank ones, and Off is absolute in the file.
+type Progress struct {
+	Seq int
+	Off int64
+}
+
+// Incremental is implemented by adapters that can resume parsing a file from a Progress.
+// r must start at start.Off; the returned Progress points just past the last complete line
+// consumed, so an unterminated final line (which may still be growing) is left for next time.
+type Incremental interface {
+	ParseFrom(path string, r io.Reader, start Progress) ([]model.Parsed, Progress, error)
+}
+
 // Options configures adapters that need settings, such as generic-jsonl field maps.
 type Options struct {
 	Fields map[string]string
@@ -50,27 +64,37 @@ const (
 	maxToolArgs   = 1500
 )
 
-// eachLine calls fn for every newline-terminated or final line with its 0-based index,
-// byte offset, and bytes (without the newline). Lines that are blank are skipped but still counted.
+// eachLine calls fn for every newline-terminated line with its 0-based index, byte offset,
+// and bytes (without the newline). Lines that are blank are skipped but still counted.
 func eachLine(r io.Reader, fn func(seq int, off int64, line []byte)) error {
+	_, err := eachLineAt(r, Progress{}, fn)
+	return err
+}
+
+// eachLineAt is eachLine starting at start. It stops before an unterminated final line,
+// because that line may still be growing, and returns where the next run should resume.
+func eachLineAt(r io.Reader, start Progress, fn func(seq int, off int64, line []byte)) (Progress, error) {
 	br := bufio.NewReaderSize(r, 1<<20)
-	var off int64
-	for seq := 0; ; seq++ {
+	p := start
+	for {
 		line, err := br.ReadBytes('\n')
 		n := len(line)
-		if n > 0 {
+		if n > 0 && line[n-1] == '\n' {
 			trimmed := bytes.TrimRight(line, "\r\n")
-			// An unterminated final line may still be being written; JSON decoding will reject it if partial.
 			if len(bytes.TrimSpace(trimmed)) > 0 {
-				fn(seq, off, trimmed)
+				fn(p.Seq, p.Off, trimmed)
 			}
-			off += int64(n)
+			p.Off += int64(n)
+			p.Seq++
+		} else {
+			// No trailing newline: the line is incomplete (or there is nothing left).
+			return p, nil
 		}
 		if err == io.EOF {
-			return nil
+			return p, nil
 		}
 		if err != nil {
-			return err
+			return p, err
 		}
 	}
 }
