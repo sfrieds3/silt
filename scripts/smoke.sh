@@ -32,7 +32,10 @@ export SILT_CONFIG=$tmp/config.toml
 fail() { echo "smoke: $*" >&2; exit 1; }
 
 "$silt" version
+"$silt" index --dry-run | grep -q '1 would be re-indexed' || fail "dry run before first index"
+[[ ! -e "$tmp/index.db" ]] || fail "dry run created the index"
 "$silt" index | grep -q '1 re-indexed' || fail "first index"
+"$silt" index --dry-run | grep -q '0 would be re-indexed' || fail "dry run after index"
 "$silt" index | grep -q '0 re-indexed' || fail "second index should be incremental"
 "$silt" search "parser panic" --json | grep -q '"session": "ci/pi/smoke-1"' || fail "search"
 "$silt" sessions --project /work/demo-app --json | grep -q '"events": 4' || fail "sessions"

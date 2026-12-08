@@ -83,6 +83,8 @@ type Indexer struct {
 	Store  *store.Store
 	Redact *Redactor
 	Force  bool
+	// DryRun reports what would change without parsing, writing, or deleting anything.
+	DryRun bool
 	Log    func(format string, args ...any)
 	// Progress, when set, is called when a target starts, periodically while it is
 	// scanned, and once more when it finishes. Long runs (especially Force, which
@@ -179,6 +181,11 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 		if ok && !ix.Force && fi.Size == info.Size() && fi.Mtime == info.ModTime().UnixNano() {
 			return nil
 		}
+		if ix.DryRun {
+			st.Changed++
+			ix.progress(t, *st, false)
+			return nil
+		}
 		f, err := os.Open(p)
 		if err != nil {
 			st.Errors = append(st.Errors, err.Error())
@@ -237,7 +244,9 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 	}
 	for p, id := range known {
 		if !seen[p] {
-			if err := ix.Store.DeleteFile(id); err == nil {
+			if ix.DryRun {
+				st.Removed++
+			} else if err := ix.Store.DeleteFile(id); err == nil {
 				st.Removed++
 			}
 		}
@@ -264,6 +273,10 @@ func (ix *Indexer) runCommand(ctx context.Context, t Target, st *Stats) {
 	st.Files++
 	fi, ok := ix.Store.FileState(t.Host, t.Source.Name, virt)
 	if ok && !ix.Force && fi.Size == int64(len(out)) && fi.Mtime == sig {
+		return
+	}
+	if ix.DryRun {
+		st.Changed++
 		return
 	}
 	g, _ := adapter.NewGeneric(t.Source.Fields)
