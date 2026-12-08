@@ -19,7 +19,7 @@ type Source struct {
 	Name    string            `toml:"name"`
 	Adapter string            `toml:"adapter"`
 	Root    string            `toml:"root"`    // directory walked recursively
-	Include []string          `toml:"include"` // globs relative to root; default *.jsonl
+	Include []string          `toml:"include"` // globs relative to root; default *.jsonl plus .gz/.zst
 	Exclude []string          `toml:"exclude"` // globs relative to root to skip
 	Command []string          `toml:"command"` // adapter=command: run this, read normalized NDJSON from stdout
 	Fields  map[string]string `toml:"fields"`  // adapter=generic-jsonl field map
@@ -281,7 +281,7 @@ func checkSource(s *Source, seen map[string]bool, local bool) error {
 		s.Root = Expand(s.Root)
 	}
 	if len(s.Include) == 0 {
-		s.Include = []string{"*.jsonl"}
+		s.Include = []string{"*.jsonl", "*.jsonl.gz", "*.jsonl.zst"}
 	}
 	for _, g := range append(append([]string{}, s.Include...), s.Exclude...) {
 		if _, err := filepath.Match(g, "x"); err != nil {
