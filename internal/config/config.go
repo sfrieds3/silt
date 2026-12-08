@@ -23,6 +23,10 @@ type Source struct {
 	Command []string          `toml:"command"` // adapter=command: run this, read normalized NDJSON from stdout
 	Fields  map[string]string `toml:"fields"`  // adapter=generic-jsonl field map
 	Disable bool              `toml:"disable"`
+
+	// Optional marks a built-in default location on a remote: sync skips it when the
+	// directory does not exist there instead of failing.
+	Optional bool `toml:"-"`
 }
 
 // Remote is another machine whose transcripts are mirrored with rsync over ssh.
@@ -31,6 +35,9 @@ type Remote struct {
 	SSH     string   `toml:"ssh"`  // ssh destination, e.g. user@box or an ~/.ssh/config alias
 	Sources []Source `toml:"source"`
 	Disable bool     `toml:"disable"`
+	// Defaults (default true) syncs the built-in Pi, Claude Code, and Codex locations that exist
+	// on the remote. A [[remote.source]] with a default's name overrides only that default.
+	Defaults *bool `toml:"defaults"`
 }
 
 // Config is the whole file.
@@ -89,17 +96,22 @@ func (c *Config) Path() string { return c.path }
 // FromFile reports whether a config file was read.
 func (c *Config) FromFile() bool { return c.explicit }
 
-// Defaults are the well-known transcript locations that exist on this machine.
-func Defaults() []Source {
-	cands := []Source{
+// DefaultCandidates are the well-known transcript locations, whether or not they exist here.
+// Roots are home-relative (~/...) so they mean the same thing on any machine.
+func DefaultCandidates() []Source {
+	return []Source{
 		{Name: "pi", Adapter: "pi", Root: "~/.pi/agent/sessions"},
 		{Name: "pi-side", Adapter: "pi", Root: "~/.pi/agent/side-sessions"},
 		{Name: "pi-sub", Adapter: "pi", Root: "~/.pi/scratch/subagents", Include: []string{"session.jsonl"}},
 		{Name: "claude", Adapter: "claude-code", Root: "~/.claude/projects"},
 		{Name: "codex", Adapter: "codex", Root: "~/.codex/sessions"},
 	}
+}
+
+// Defaults are the well-known transcript locations that exist on this machine.
+func Defaults() []Source {
 	var out []Source
-	for _, s := range cands {
+	for _, s := range DefaultCandidates() {
 		if st, err := os.Stat(Expand(s.Root)); err == nil && st.IsDir() {
 			out = append(out, s)
 		}
@@ -145,11 +157,6 @@ func (c *Config) finish() error {
 	for i := range c.Sources {
 		c.Sources[i].Exclude = append(c.Sources[i].Exclude, extra...)
 	}
-	for i := range c.Remotes {
-		for j := range c.Remotes[i].Sources {
-			c.Remotes[i].Sources[j].Exclude = append(c.Remotes[i].Sources[j].Exclude, extra...)
-		}
-	}
 	seen := map[string]bool{}
 	for i := range c.Sources {
 		if err := checkSource(&c.Sources[i], seen, true); err != nil {
@@ -166,18 +173,65 @@ func (c *Config) finish() error {
 		if r.SSH == "" {
 			r.SSH = r.Name
 		}
+		if r.Defaults == nil || *r.Defaults {
+			r.Sources = withDefaults(r.Sources)
+		}
 		rs := map[string]bool{}
 		for j := range r.Sources {
 			s := &r.Sources[j]
 			if s.Adapter == "command" {
 				return fmt.Errorf("remote %s source %s: command sources are local only", r.Name, s.Name)
 			}
+			s.Exclude = append(s.Exclude, extra...)
 			if err := checkSource(s, rs, false); err != nil {
 				return fmt.Errorf("remote %s: %w", r.Name, err)
 			}
 		}
 	}
 	return nil
+}
+
+// withDefaults merges the built-in candidates into a remote's explicit sources. An explicit
+// source named like a default overrides it field by field (root, include, exclude, adapter,
+// disable); a default whose root is not overridden stays Optional. Other explicit sources
+// are kept as given, after the defaults.
+func withDefaults(explicit []Source) []Source {
+	byName := map[string]int{}
+	for i, s := range explicit {
+		byName[s.Name] = i
+	}
+	used := map[int]bool{}
+	var out []Source
+	for _, d := range DefaultCandidates() {
+		d.Optional = true
+		if i, ok := byName[d.Name]; ok {
+			used[i] = true
+			o := explicit[i]
+			if o.Root != "" {
+				d.Root, d.Optional = o.Root, false
+			}
+			if o.Adapter != "" {
+				d.Adapter = o.Adapter
+			}
+			if len(o.Include) > 0 {
+				d.Include = o.Include
+			}
+			if len(o.Exclude) > 0 {
+				d.Exclude = append(d.Exclude, o.Exclude...)
+			}
+			if o.Fields != nil {
+				d.Fields = o.Fields
+			}
+			d.Disable = o.Disable
+		}
+		out = append(out, d)
+	}
+	for i, s := range explicit {
+		if !used[i] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func checkSource(s *Source, seen map[string]bool, local bool) error {
@@ -276,12 +330,26 @@ root = "~/.codex/sessions"
 # adapter = "command"
 # command = ["demo-export", "--ndjson"]
 
-# Another machine, mirrored with rsync over ssh by ` + "`silt sync`" + `:
+# Another machine, mirrored with rsync over ssh by ` + "`silt sync`" + `. With no
+# [[remote.source]], it syncs whichever default Pi/Claude Code/Codex locations exist there.
 # [[remote]]
 # name = "box"            # host label in the index
 # ssh = "user@box"        # ssh destination (default: name)
+# # defaults = false      # sync only the [[remote.source]] entries below
+#
+#   # Override one default by name (others still apply):
 #   [[remote.source]]
 #   name = "pi"
-#   adapter = "pi"
-#   root = "~/.pi/agent/sessions"
+#   root = "/srv/agent/pi-sessions"
+#
+#   # Skip one default:
+#   [[remote.source]]
+#   name = "codex"
+#   disable = true
+#
+#   # Add a non-default location:
+#   [[remote.source]]
+#   name = "demo-agent"
+#   adapter = "generic-jsonl"
+#   root = "~/.demo-agent/logs"
 `
