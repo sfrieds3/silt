@@ -34,10 +34,14 @@ ssh = "user@box.example.com"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Host != "laptop" || len(c.Sources) != 1 || c.Sources[0].Include[0] != "*.jsonl" || c.Remotes[0].Sources[0].Adapter != "pi" {
+	if c.Host != "laptop" || len(c.Sources) != 1 || c.Sources[0].Include[0] != "*.jsonl" {
 		t.Fatalf("%+v", c)
 	}
-	args := strings.Join(sync.Args(c.Remotes[0].SSH, c.Remotes[0].Sources[0], "/m/box/pi", false), " ")
+	pi := findSource(t, c.Remotes[0].Sources, "pi")
+	if pi.Adapter != "pi" || pi.Root != "~/.pi/agent/sessions" {
+		t.Fatalf("remote pi %+v", pi)
+	}
+	args := strings.Join(sync.Args(c.Remotes[0].SSH, pi, "/m/box/pi", false), " ")
 	for _, want := range []string{"--exclude subagents", "--include */", "--include *.jsonl", "user@box.example.com:~/.pi/agent/sessions/ /m/box/pi/"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("rsync args %q missing %q", args, want)
@@ -83,5 +87,92 @@ func TestEnvExclude(t *testing.T) {
 	}
 	if got := strings.Join(c.Sources[0].Exclude, ","); got != "a,sess-1,sess-2" {
 		t.Fatalf("exclude %q", got)
+	}
+}
+
+func findSource(t *testing.T, ss []Source, name string) Source {
+	t.Helper()
+	for _, s := range ss {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("no source %q in %+v", name, ss)
+	return Source{}
+}
+
+func names(ss []Source) string {
+	var n []string
+	for _, s := range ss {
+		n = append(n, s.Name)
+	}
+	return strings.Join(n, ",")
+}
+
+func TestRemoteDefaults(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "c.toml")
+	os.WriteFile(p, []byte(`
+host = "laptop"
+[[remote]]
+name = "bare"
+
+[[remote]]
+name = "custom"
+ssh = "user@custom.example.com"
+  [[remote.source]]
+  name = "pi"
+  root = "/srv/pi-sessions"
+  exclude = ["scratch"]
+  [[remote.source]]
+  name = "codex"
+  disable = true
+  [[remote.source]]
+  name = "demo-agent"
+  adapter = "generic-jsonl"
+  root = "~/.demo-agent/logs"
+
+[[remote]]
+name = "only"
+defaults = false
+  [[remote.source]]
+  name = "claude"
+  adapter = "claude-code"
+  root = "~/.claude/projects"
+`), 0o600)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare, custom, only := c.Remotes[0], c.Remotes[1], c.Remotes[2]
+
+	if bare.SSH != "bare" || names(bare.Sources) != "pi,pi-side,pi-sub,claude,codex" {
+		t.Fatalf("bare remote: ssh=%q sources=%s", bare.SSH, names(bare.Sources))
+	}
+	for _, s := range bare.Sources {
+		if !s.Optional || !strings.HasPrefix(s.Root, "~/") {
+			t.Fatalf("defaults must be optional and home-relative (unexpanded): %+v", s)
+		}
+	}
+	if sub := findSource(t, bare.Sources, "pi-sub"); sub.Include[0] != "session.jsonl" {
+		t.Fatalf("pi-sub include %v", sub.Include)
+	}
+
+	if names(custom.Sources) != "pi,pi-side,pi-sub,claude,codex,demo-agent" {
+		t.Fatalf("custom sources %s", names(custom.Sources))
+	}
+	pi := findSource(t, custom.Sources, "pi")
+	if pi.Root != "/srv/pi-sessions" || pi.Optional || pi.Adapter != "pi" || strings.Join(pi.Exclude, ",") != "scratch" {
+		t.Fatalf("overridden pi %+v", pi)
+	}
+	if !findSource(t, custom.Sources, "codex").Disable || !findSource(t, custom.Sources, "claude").Optional {
+		t.Fatal("codex should be disabled, claude still an optional default")
+	}
+	if d := findSource(t, custom.Sources, "demo-agent"); d.Optional || d.Adapter != "generic-jsonl" {
+		t.Fatalf("extra source %+v", d)
+	}
+
+	if names(only.Sources) != "claude" || only.Sources[0].Optional {
+		t.Fatalf("defaults=false: %+v", only.Sources)
 	}
 }
