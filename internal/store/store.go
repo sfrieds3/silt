@@ -92,8 +92,11 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 CREATE INDEX IF NOT EXISTS usage_model ON usage(model);
 CREATE INDEX IF NOT EXISTS usage_session ON usage(session_id);
+-- prefix='2 3' indexes 2- and 3-character prefixes so prefix queries (term*) narrow
+-- instead of scanning the whole vocabulary.
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
-  text, tool, content='events', content_rowid='rowid', tokenize='porter unicode61'
+  text, tool, content='events', content_rowid='rowid', tokenize='porter unicode61',
+  prefix='2 3'
 );
 CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
   INSERT INTO events_fts(rowid, text, tool) VALUES (new.rowid, new.text, coalesce(new.tool, ''));
