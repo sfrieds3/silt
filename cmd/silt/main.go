@@ -184,14 +184,25 @@ func cmdIndex(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := indexOnce(ctx, c, *force)
+	st, err := indexOnce(ctx, c, *force, true)
 	if err != nil {
 		return err
 	}
 	return report(out, g, st, *quiet)
 }
 
-func indexOnce(ctx context.Context, c *config.Config, force bool) (ingest.Stats, error) {
+// indexOnce runs one indexing pass under the index-wide lock. With wait=false it returns
+// store.ErrLocked immediately if another process is indexing (whose pass will be just as fresh).
+func indexOnce(ctx context.Context, c *config.Config, force, wait bool) (ingest.Stats, error) {
+	unlock, err := store.Lock(c.Index, false)
+	if err == store.ErrLocked && wait {
+		fmt.Fprintln(os.Stderr, "silt: waiting for another silt process to finish indexing…")
+		unlock, err = store.Lock(c.Index, true)
+	}
+	if err != nil {
+		return ingest.Stats{}, err
+	}
+	defer unlock()
 	s, err := store.Open(c.Index)
 	if err != nil {
 		return ingest.Stats{}, err
@@ -239,7 +250,7 @@ func cmdSync(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 	if !*dry && !*noIndex {
-		st, err := indexOnce(ctx, c, false)
+		st, err := indexOnce(ctx, c, false, true)
 		if err != nil {
 			return err
 		}
@@ -419,7 +430,11 @@ func cmdMCP(ctx context.Context, args []string) error {
 				return
 			}
 			last = time.Now()
-			if st, err := indexOnce(ctx, c, false); err != nil || len(st.Errors) > 0 {
+			st, err := indexOnce(ctx, c, false, false)
+			if err == store.ErrLocked {
+				return // another process is indexing; its results land in the same db
+			}
+			if err != nil || len(st.Errors) > 0 {
 				fmt.Fprintf(os.Stderr, "silt: refresh: %v %v\n", err, st.Errors)
 			}
 		}

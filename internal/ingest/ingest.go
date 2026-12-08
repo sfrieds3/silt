@@ -125,10 +125,10 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, perr))
 			return nil
 		}
-		if ok {
-			_ = ix.Store.DeleteFile(id)
+		if !ok {
+			id = 0
 		}
-		if err := ix.write(t, p, info.Size(), info.ModTime().UnixNano(), parsed, st); err != nil {
+		if err := ix.write(t, p, id, info.Size(), info.ModTime().UnixNano(), parsed, st); err != nil {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, err))
 		}
 		return nil
@@ -176,20 +176,27 @@ func (ix *Indexer) runCommand(ctx context.Context, t Target, st *Stats) {
 		st.Errors = append(st.Errors, err.Error())
 		return
 	}
-	if ok {
-		_ = ix.Store.DeleteFile(id)
+	if !ok {
+		id = 0
 	}
-	if err := ix.write(t, virt, int64(len(out)), sig, parsed, st); err != nil {
+	if err := ix.write(t, virt, id, int64(len(out)), sig, parsed, st); err != nil {
 		st.Errors = append(st.Errors, err.Error())
 	}
 }
 
-func (ix *Indexer) write(t Target, path string, size, mtime int64, parsed []model.Parsed, st *Stats) error {
+// write replaces everything derived from one file in a single transaction, so readers never
+// see a file half-indexed and a crash leaves the previous version intact.
+func (ix *Indexer) write(t Target, path string, oldID, size, mtime int64, parsed []model.Parsed, st *Stats) error {
 	tx, err := ix.Store.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if oldID != 0 {
+		if err := store.DeleteFileTx(tx, oldID); err != nil {
+			return err
+		}
+	}
 	res, err := tx.Exec(`INSERT INTO files(host, source, path, size, mtime, indexed_at) VALUES(?,?,?,?,?,?)`,
 		t.Host, t.Source.Name, path, size, mtime, store.Now().UTC().Format(time.RFC3339))
 	if err != nil {
@@ -216,7 +223,7 @@ func (ix *Indexer) write(t Target, path string, size, mtime int64, parsed []mode
 			parent = store.SessionID(t.Host, t.Source.Name, s.ParentNative)
 		}
 		// Claude subagent transcripts reuse the parent's sessionId; keep them distinct.
-		if s.Kind == "subagent" && !strings.Contains(s.NativeID, "agent-") {
+		if t.Source.Adapter == "claude-code" && s.Kind == "subagent" && !strings.Contains(s.NativeID, "agent-") {
 			sid = store.SessionID(t.Host, t.Source.Name, s.NativeID+"/"+filepath.Base(path))
 		}
 		_, err := sessStmt.Exec(sid, t.Host, t.Source.Name, s.NativeID, fileID, path, s.Kind, nullable(parent),

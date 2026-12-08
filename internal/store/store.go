@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -97,7 +98,9 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	// _txlock=immediate takes the write lock at BEGIN, so writers queue on busy_timeout
+	// instead of failing a read→write upgrade mid-transaction.
+	dsn := "file:" + path + "?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -165,16 +168,24 @@ func (s *Store) DeleteFile(id int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE file_id=?)`, id); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM sessions WHERE file_id=?`, id); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM files WHERE id=?`, id); err != nil {
+	if err := DeleteFileTx(tx, id); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// DeleteFileTx is DeleteFile inside an existing transaction.
+func DeleteFileTx(tx *sql.Tx, id int64) error {
+	for _, q := range []string{
+		`DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE file_id=?)`,
+		`DELETE FROM sessions WHERE file_id=?`,
+		`DELETE FROM files WHERE id=?`,
+	} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SessionID builds the global session key.
@@ -230,4 +241,32 @@ func IsReadOnlySQL(q string) bool {
 		}
 	}
 	return strings.HasPrefix(t, "select") || strings.HasPrefix(t, "with") || strings.HasPrefix(t, "explain") || strings.HasPrefix(t, "pragma table_info") || strings.HasPrefix(t, "values")
+}
+
+// ErrLocked is returned by Lock(false) when another process is indexing.
+var ErrLocked = fmt.Errorf("another silt process is indexing")
+
+// Lock takes the index-wide writer lock (an flock on <index>.lock), so only one process
+// indexes at a time. With wait=false it returns ErrLocked instead of blocking. The lock is
+// released by the returned func or when the process exits.
+func Lock(indexPath string, wait bool) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(indexPath), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(indexPath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	how := syscall.LOCK_EX
+	if !wait {
+		how |= syscall.LOCK_NB
+	}
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
+		f.Close()
+		if err == syscall.EWOULDBLOCK {
+			return nil, ErrLocked
+		}
+		return nil, err
+	}
+	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 }

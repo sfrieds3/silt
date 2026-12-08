@@ -137,3 +137,58 @@ func TestParseTime(t *testing.T) {
 		t.Error("want error")
 	}
 }
+
+// Two processes indexing at once (e.g. `silt index` while an MCP server refreshes) must
+// serialize on the lock instead of colliding on the files table.
+func TestConcurrentIndexersSerialize(t *testing.T) {
+	c, _, _ := setup(t)
+	errs := make(chan []string, 2)
+	indexOnce := func() []string {
+		unlock, err := store.Lock(c.Index, true)
+		if err != nil {
+			return []string{err.Error()}
+		}
+		defer unlock()
+		s, err := store.Open(c.Index)
+		if err != nil {
+			return []string{err.Error()}
+		}
+		defer s.Close()
+		ix := &ingest.Indexer{Store: s, Redact: ingest.NewRedactor(nil), Force: true}
+		return ix.Run(context.Background(), ingest.Targets(c)).Errors
+	}
+	for i := 0; i < 2; i++ {
+		go func() { errs <- indexOnce() }() // send only after the deferred unlock has run
+	}
+	for i := 0; i < 2; i++ {
+		if e := <-errs; len(e) > 0 {
+			t.Fatalf("indexer errors: %v", e)
+		}
+	}
+	if _, err := store.Lock(c.Index, false); err != nil {
+		t.Fatalf("lock not released: %v", err)
+	}
+	q := ro(t, c)
+	res, err := q.SQL(context.Background(), "SELECT count(*) FROM sessions", 1)
+	if err != nil || res.Rows[0][0].(int64) != 3 {
+		t.Fatalf("sessions after concurrent index: %v %+v", err, res)
+	}
+}
+
+func TestLockNonBlocking(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "index.db")
+	unlock, err := store.Lock(p, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// flock is per open file description, so a second open in-process contends like another process.
+	if _, err := store.Lock(p, false); err != store.ErrLocked {
+		t.Fatalf("want ErrLocked, got %v", err)
+	}
+	unlock()
+	if u, err := store.Lock(p, false); err != nil {
+		t.Fatalf("after unlock: %v", err)
+	} else {
+		u()
+	}
+}
