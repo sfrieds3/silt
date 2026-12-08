@@ -33,6 +33,12 @@ type claudeEntry struct {
 }
 
 func (Claude) Parse(path string, r io.Reader) (Result, error) {
+	res, _, err := Claude{}.ParseFrom(path, r, Progress{})
+	return res, err
+}
+
+// ParseFrom resumes a Claude transcript at start.
+func (Claude) ParseFrom(path string, r io.Reader, start Progress) (Result, Progress, error) {
 	p := model.Parsed{Session: model.Session{NativeID: stem(path), Kind: "main"}}
 	if strings.Contains(path, "/subagents/") {
 		p.Session.Kind = "subagent"
@@ -45,7 +51,7 @@ func (Claude) Parse(path string, r io.Reader) (Result, error) {
 	}
 	customTitle := ""
 	skipped := 0
-	err := eachLine(r, func(seq int, off int64, line []byte) {
+	next, err := eachLineAt(r, start, func(seq int, off int64, line []byte) {
 		var e claudeEntry
 		if !decodeLine(line, &e, &skipped) {
 			return
@@ -88,7 +94,7 @@ func (Claude) Parse(path string, r io.Reader) (Result, error) {
 	if customTitle != "" {
 		p.Session.Title = customTitle
 	}
-	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, err
+	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, next, err
 }
 
 func claudeMessage(s *model.Session, ev *model.Event, e claudeEntry) bool {

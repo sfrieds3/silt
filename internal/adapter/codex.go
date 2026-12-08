@@ -34,9 +34,15 @@ type codexPayload struct {
 }
 
 func (Codex) Parse(path string, r io.Reader) (Result, error) {
+	res, _, err := Codex{}.ParseFrom(path, r, Progress{})
+	return res, err
+}
+
+// ParseFrom resumes a Codex rollout at start.
+func (Codex) ParseFrom(path string, r io.Reader, start Progress) (Result, Progress, error) {
 	p := model.Parsed{Session: model.Session{NativeID: strings.TrimPrefix(stem(path), "rollout-"), Kind: "main"}}
 	skipped := 0
-	err := eachLine(r, func(seq int, off int64, line []byte) {
+	next, err := eachLineAt(r, start, func(seq int, off int64, line []byte) {
 		var e codexEntry
 		if !decodeLine(line, &e, &skipped) {
 			return
@@ -104,7 +110,7 @@ func (Codex) Parse(path string, r io.Reader) (Result, error) {
 		}
 		p.Events = appendNonEmpty(p.Events, ev)
 	})
-	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, err
+	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, next, err
 }
 
 func appendNonEmpty(evs []model.Event, ev model.Event) []model.Event {

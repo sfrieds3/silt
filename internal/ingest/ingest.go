@@ -175,8 +175,8 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 		seen[p] = true
 		st.Files++
 		ix.progress(t, *st, false)
-		id, size, mtime, ok := ix.Store.FileState(t.Host, t.Source.Name, p)
-		if ok && !ix.Force && size == info.Size() && mtime == info.ModTime().UnixNano() {
+		fi, ok := ix.Store.FileState(t.Host, t.Source.Name, p)
+		if ok && !ix.Force && fi.Size == info.Size() && fi.Mtime == info.ModTime().UnixNano() {
 			return nil
 		}
 		f, err := os.Open(p)
@@ -184,19 +184,46 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 			st.Errors = append(st.Errors, err.Error())
 			return nil
 		}
-		parsed, perr := ad.Parse(p, f)
+		// Append-only transcripts can resume at the byte offset of the last complete line.
+		// Anything suspicious (shrink, stale offset, missing state, --force) re-parses fully.
+		appending := ok && !ix.Force && fi.Offset >= 0 && fi.Offset <= info.Size()
+		start := adapter.Progress{}
+		if appending {
+			start = adapter.Progress{Seq: fi.NextSeq, Off: fi.Offset}
+			if _, err := f.Seek(fi.Offset, io.SeekStart); err != nil {
+				appending = false
+			}
+		}
+		var parsed adapter.Result
+		var progress adapter.Progress
+		var perr error
+		if inc, resumable := ad.(adapter.Incremental); resumable {
+			parsed, progress, perr = inc.ParseFrom(p, f, start)
+		} else {
+			if appending {
+				appending = false
+				if _, err := f.Seek(0, io.SeekStart); err != nil {
+					f.Close()
+					st.Errors = append(st.Errors, err.Error())
+					return nil
+				}
+			}
+			parsed, perr = ad.Parse(p, f)
+			progress = adapter.Progress{Seq: maxSeq(parsed.Parsed) + 1, Off: info.Size()}
+		}
 		f.Close()
 		if perr != nil {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, perr))
 			return nil
 		}
+		oldID := fi.ID
 		if parsed.Skipped > 0 {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %d malformed JSONL line(s) skipped", p, parsed.Skipped))
 		}
 		if !ok {
-			id = 0
+			oldID = 0
 		}
-		if err := ix.write(t, p, id, info.Size(), info.ModTime().UnixNano(), parsed.Parsed, st); err != nil {
+		if err := ix.write(t, p, oldID, info.Size(), info.ModTime().UnixNano(), progress, parsed.Parsed, appending, st); err != nil {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, err))
 		}
 		ix.progress(t, *st, false)
@@ -235,42 +262,62 @@ func (ix *Indexer) runCommand(ctx context.Context, t Target, st *Stats) {
 		sig = sig<<8 | int64(b)
 	}
 	st.Files++
-	id, size, mtime, ok := ix.Store.FileState(t.Host, t.Source.Name, virt)
-	if ok && !ix.Force && size == int64(len(out)) && mtime == sig {
+	fi, ok := ix.Store.FileState(t.Host, t.Source.Name, virt)
+	if ok && !ix.Force && fi.Size == int64(len(out)) && fi.Mtime == sig {
 		return
 	}
 	g, _ := adapter.NewGeneric(t.Source.Fields)
-	parsed, err := g.Parse(virt, bytes.NewReader(out))
+	parsed, progress, err := g.ParseFrom(virt, bytes.NewReader(out), adapter.Progress{})
 	if err != nil {
 		st.Errors = append(st.Errors, err.Error())
 		return
 	}
+	oldID := fi.ID
 	if parsed.Skipped > 0 {
 		st.Errors = append(st.Errors, fmt.Sprintf("source %s: %d malformed NDJSON line(s) skipped", t.Source.Name, parsed.Skipped))
 	}
 	if !ok {
-		id = 0
+		oldID = 0
 	}
-	if err := ix.write(t, virt, id, int64(len(out)), sig, parsed.Parsed, st); err != nil {
+	if err := ix.write(t, virt, oldID, int64(len(out)), sig, progress, parsed.Parsed, false, st); err != nil {
 		st.Errors = append(st.Errors, err.Error())
 	}
 }
 
 // write replaces everything derived from one file in a single transaction, so readers never
-// see a file half-indexed and a crash leaves the previous version intact.
-func (ix *Indexer) write(t Target, path string, oldID, size, mtime int64, parsed []model.Parsed, st *Stats) error {
+// see a file half-indexed and a crash leaves the previous version intact. When appendOnly is
+// true the file only grew: existing sessions are merged and the new events appended in place.
+func (ix *Indexer) write(t Target, path string, oldID, size, mtime int64, progress adapter.Progress, parsed []model.Parsed, appendOnly bool, st *Stats) error {
 	tx, err := ix.Store.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if oldID != 0 {
-		if err := store.DeleteFileTx(tx, oldID); err != nil {
+	if appendOnly && oldID != 0 {
+		if err := ix.appendTx(tx, t, path, oldID, size, mtime, progress, parsed, st); err != nil {
+			return err
+		}
+	} else {
+		if oldID != 0 {
+			if err := store.DeleteFileTx(tx, oldID); err != nil {
+				return err
+			}
+		}
+		if err := ix.replaceTx(tx, t, path, size, mtime, progress, parsed, st); err != nil {
 			return err
 		}
 	}
-	res, err := tx.Exec(`INSERT INTO files(host, source, path, size, mtime, indexed_at) VALUES(?,?,?,?,?,?)`,
-		t.Host, t.Source.Name, path, size, mtime, store.Now().UTC().Format(time.RFC3339))
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	st.Changed++
+	return nil
+}
+
+// replaceTx writes a file from scratch: every session and event derived from it is new.
+func (ix *Indexer) replaceTx(tx *sql.Tx, t Target, path string, size, mtime int64, progress adapter.Progress, parsed []model.Parsed, st *Stats) error {
+	res, err := tx.Exec(`INSERT INTO files(host, source, path, size, mtime, offset, next_seq, indexed_at) VALUES(?,?,?,?,?,?,?,?)`,
+		t.Host, t.Source.Name, path, size, mtime, progress.Off, progress.Seq, store.Now().UTC().Format(time.RFC3339))
 	if err != nil {
 		return err
 	}
@@ -318,11 +365,189 @@ func (ix *Indexer) write(t Target, path string, oldID, size, mtime int64, parsed
 		st.Sessions++
 		st.Events += len(p.Events)
 	}
-	if err := tx.Commit(); err != nil {
+	return nil
+}
+
+// appendTx extends the index for a file that only grew. Adapters parsing a tail never see the
+// session header, so their sparse metadata is merged into the existing rows rather than
+// replacing them, and only the newly appended events are inserted.
+func (ix *Indexer) appendTx(tx *sql.Tx, t Target, path string, fileID, size, mtime int64, progress adapter.Progress, parsed []model.Parsed, st *Stats) error {
+	if _, err := tx.Exec(`UPDATE files SET size=?, mtime=?, offset=?, next_seq=?, indexed_at=? WHERE id=?`,
+		size, mtime, progress.Off, progress.Seq, store.Now().UTC().Format(time.RFC3339), fileID); err != nil {
 		return err
 	}
-	st.Changed++
+
+	type sessRow struct {
+		id, nativeID, cwd, project, branch, title, firstPrompt, startedAt, endedAt, models, kind, parentID string
+		nEvents                                                                                            int
+	}
+	rows, err := tx.Query(`SELECT id, native_id, coalesce(cwd,''), coalesce(project,''), coalesce(branch,''), coalesce(title,''),
+		coalesce(first_prompt,''), coalesce(started_at,''), coalesce(ended_at,''), coalesce(models,''), n_events, kind, coalesce(parent_id,'')
+		FROM sessions WHERE file_id=? ORDER BY rowid`, fileID)
+	if err != nil {
+		return err
+	}
+	var existing []*sessRow
+	byNative := map[string]*sessRow{}
+	for rows.Next() {
+		r := &sessRow{}
+		if err := rows.Scan(&r.id, &r.nativeID, &r.cwd, &r.project, &r.branch, &r.title, &r.firstPrompt, &r.startedAt, &r.endedAt, &r.models, &r.nEvents, &r.kind, &r.parentID); err != nil {
+			rows.Close()
+			return err
+		}
+		existing = append(existing, r)
+		byNative[r.nativeID] = r
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, p := range parsed {
+		s := p.Session
+		if s.NativeID == "" || (len(p.Events) == 0 && !hasSessionMeta(s)) {
+			continue
+		}
+		row := byNative[s.NativeID]
+		if row == nil && len(existing) == 1 && pathDerivedNativeID(t.Source.Adapter) {
+			// A tail parse loses the header that carried the real native id (Pi, Codex), so a
+			// single-session file is unambiguous. Generic JSONL always reports real ids.
+			row = existing[0]
+		}
+		if row == nil {
+			// A new session appearing later in a multi-session file.
+			if err := ix.insertSession(tx, t, path, fileID, s, p.Events, st); err != nil {
+				return err
+			}
+			continue
+		}
+		cwd := pick(s.Cwd, row.cwd)
+		project := row.project
+		if s.Cwd != "" {
+			project = ProjectOf(s.Cwd)
+		}
+		parent := row.parentID
+		if s.ParentNative != "" {
+			parent = store.SessionID(t.Host, t.Source.Name, s.ParentNative)
+		}
+		firstPrompt := row.firstPrompt
+		if firstPrompt == "" {
+			firstPrompt = ix.Redact.Apply(s.FirstPrompt)
+		}
+		if _, err := tx.Exec(`UPDATE sessions SET kind=?, parent_id=?, cwd=?, project=?, branch=?, title=?, first_prompt=?,
+			started_at=?, ended_at=?, models=?, n_events=? WHERE id=?`,
+			pick(s.Kind, row.kind), nullable(parent), cwd, project, pick(s.Branch, row.branch),
+			pick(ix.Redact.Apply(s.Title), row.title), firstPrompt,
+			minNonEmpty(row.startedAt, s.StartedAt), maxNonEmpty(row.endedAt, s.EndedAt),
+			mergeModels(row.models, s.Models), row.nEvents+len(p.Events), row.id); err != nil {
+			return err
+		}
+		for _, e := range p.Events {
+			if _, err := tx.Exec(`INSERT INTO events(session_id, seq, entry_id, parent_id, ts, kind, role, tool, text, off, len) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+				row.id, e.Seq, nullable(e.EntryID), nullable(e.ParentID), e.TS, e.Kind, nullable(e.Role), nullable(e.Tool), ix.Redact.Apply(e.Text), e.Off, e.Len); err != nil {
+				return err
+			}
+		}
+		st.Sessions++
+		st.Events += len(p.Events)
+	}
 	return nil
+}
+
+// insertSession adds one session and its events for a file that has no row for it yet.
+func (ix *Indexer) insertSession(tx *sql.Tx, t Target, path string, fileID int64, s model.Session, events []model.Event, st *Stats) error {
+	sid := store.SessionID(t.Host, t.Source.Name, s.NativeID)
+	parent := ""
+	if s.ParentNative != "" {
+		parent = store.SessionID(t.Host, t.Source.Name, s.ParentNative)
+	}
+	if t.Source.Adapter == "claude-code" && s.Kind == "subagent" && !strings.Contains(s.NativeID, "agent-") {
+		sid = store.SessionID(t.Host, t.Source.Name, s.NativeID+"/"+filepath.Base(path))
+	}
+	var err error
+	if sid, err = sessionIDFor(tx, sid, path); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO sessions(id, host, source, native_id, file_id, file, kind, parent_id, cwd, project, branch, title, first_prompt, started_at, ended_at, models, n_events)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		sid, t.Host, t.Source.Name, s.NativeID, fileID, path, s.Kind, nullable(parent),
+		s.Cwd, ProjectOf(s.Cwd), s.Branch, ix.Redact.Apply(s.Title), ix.Redact.Apply(s.FirstPrompt),
+		s.StartedAt, s.EndedAt, strings.Join(s.Models, ","), len(events)); err != nil {
+		return err
+	}
+	for _, e := range events {
+		if _, err := tx.Exec(`INSERT INTO events(session_id, seq, entry_id, parent_id, ts, kind, role, tool, text, off, len) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			sid, e.Seq, nullable(e.EntryID), nullable(e.ParentID), e.TS, e.Kind, nullable(e.Role), nullable(e.Tool), ix.Redact.Apply(e.Text), e.Off, e.Len); err != nil {
+			return err
+		}
+	}
+	st.Sessions++
+	st.Events += len(events)
+	return nil
+}
+
+func hasSessionMeta(s model.Session) bool {
+	return s.Cwd != "" || s.Branch != "" || s.Title != "" || s.FirstPrompt != "" || s.StartedAt != "" || s.EndedAt != "" || len(s.Models) > 0 || s.ParentNative != ""
+}
+
+func pathDerivedNativeID(adapterName string) bool {
+	switch adapterName {
+	case "pi", "claude-code", "claude", "codex":
+		return true
+	}
+	return false
+}
+
+func pick(new, old string) string {
+	if new != "" {
+		return new
+	}
+	return old
+}
+
+func minNonEmpty(a, b string) string {
+	if a == "" || (b != "" && b < a) {
+		return b
+	}
+	return a
+}
+
+func maxNonEmpty(a, b string) string {
+	if b > a {
+		return b
+	}
+	return a
+}
+
+func mergeModels(old string, add []string) string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range strings.Split(old, ",") {
+		if m != "" && !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	for _, m := range add {
+		if m != "" && !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func maxSeq(parsed []model.Parsed) int {
+	max := -1
+	for _, p := range parsed {
+		for _, e := range p.Events {
+			if e.Seq > max {
+				max = e.Seq
+			}
+		}
+	}
+	return max
 }
 
 // sessionIDFor returns base if no session owns it yet, otherwise a file-qualified variant.
