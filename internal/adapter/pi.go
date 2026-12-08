@@ -171,7 +171,7 @@ func piCustom(s *model.Session, e piEntry) {
 
 func piKind(path string) string {
 	switch {
-	case strings.Contains(path, "/subagents/"):
+	case strings.Contains(path, "/subagents/"), strings.Contains(path, "/scratch/subagents"):
 		return "subagent"
 	case strings.Contains(path, "side-sessions"):
 		return "side"

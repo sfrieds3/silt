@@ -94,6 +94,7 @@ func Defaults() []Source {
 	cands := []Source{
 		{Name: "pi", Adapter: "pi", Root: "~/.pi/agent/sessions"},
 		{Name: "pi-side", Adapter: "pi", Root: "~/.pi/agent/side-sessions"},
+		{Name: "pi-sub", Adapter: "pi", Root: "~/.pi/scratch/subagents", Include: []string{"session.jsonl"}},
 		{Name: "claude", Adapter: "claude-code", Root: "~/.claude/projects"},
 		{Name: "codex", Adapter: "codex", Root: "~/.codex/sessions"},
 	}
@@ -227,6 +228,12 @@ const Example = `# silt config. Delete a [[source]] to stop indexing it; with no
 name = "pi"
 adapter = "pi"
 root = "~/.pi/agent/sessions"
+
+[[source]]
+name = "pi-sub"              # Pi subagent runs
+adapter = "pi"
+root = "~/.pi/scratch/subagents"
+include = ["session.jsonl"]
 
 [[source]]
 name = "claude"

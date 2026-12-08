@@ -50,7 +50,7 @@ The MCP server's instructions tell the agent to search before asking you to repe
 
 ## Configuration
 
-With no config file, silt indexes whichever of these exist: `~/.pi/agent/sessions`, `~/.pi/agent/side-sessions`, `~/.claude/projects`, and `~/.codex/sessions`. Run `silt config init` to write `~/.config/silt/config.toml` (override with `SILT_CONFIG`), then edit it. The config usually names your own machines and paths, so keep it out of public repositories.
+With no config file, silt indexes whichever of these exist: `~/.pi/agent/sessions`, `~/.pi/agent/side-sessions`, Pi subagent runs under `~/.pi/scratch/subagents`, `~/.claude/projects`, and `~/.codex/sessions`. Run `silt config init` to write `~/.config/silt/config.toml` (override with `SILT_CONFIG`), then edit it. The config usually names your own machines and paths, so keep it out of public repositories.
 
 Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recursively. Optional settings are `include` and `exclude` globs; the default include is `*.jsonl`.
 
