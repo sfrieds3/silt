@@ -31,7 +31,7 @@ const usage = `silt — search every past coding-agent session.
 
 Usage:
   silt index [--force] [--quiet]          refresh the index from configured sources
-  silt sync [--remote NAME] [--dry-run]   rsync remote transcripts into the mirror, then index
+  silt sync [--remote NAME] [--dry-run] [--verbose] [--json]   rsync remote transcripts into the mirror, then index
   silt sessions [filters] [-n N]          list sessions, newest first
   silt search QUERY [filters] [--role R] [-n N] [--fts]
   silt read SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--raw]
@@ -194,22 +194,30 @@ func cmdIndex(ctx context.Context, args []string, out io.Writer) error {
 // indexOnce runs one indexing pass under the index-wide lock. With wait=false it returns
 // store.ErrLocked immediately if another process is indexing (whose pass will be just as fresh).
 func indexOnce(ctx context.Context, c *config.Config, force, wait bool) (ingest.Stats, error) {
+	var st ingest.Stats
+	err := withIndexer(ctx, c, force, wait, func(ix *ingest.Indexer) {
+		st = ix.Run(ctx, ingest.Targets(c))
+	})
+	return st, err
+}
+
+func withIndexer(ctx context.Context, c *config.Config, force, wait bool, fn func(*ingest.Indexer)) error {
 	unlock, err := store.Lock(c.Index, false)
 	if err == store.ErrLocked && wait {
 		fmt.Fprintln(os.Stderr, "silt: waiting for another silt process to finish indexing…")
 		unlock, err = store.Lock(c.Index, true)
 	}
 	if err != nil {
-		return ingest.Stats{}, err
+		return err
 	}
 	defer unlock()
 	s, err := store.Open(c.Index)
 	if err != nil {
-		return ingest.Stats{}, err
+		return err
 	}
 	defer s.Close()
-	ix := &ingest.Indexer{Store: s, Redact: ingest.NewRedactor(c.Redact), Force: force}
-	return ix.Run(ctx, ingest.Targets(c)), nil
+	fn(&ingest.Indexer{Store: s, Redact: ingest.NewRedactor(c.Redact), Force: force})
+	return nil
 }
 
 func report(out io.Writer, g globals, st ingest.Stats, quiet bool) error {
@@ -231,6 +239,7 @@ func cmdSync(ctx context.Context, args []string, out io.Writer) error {
 	remote := fs.String("remote", "", "only this remote")
 	dry := fs.Bool("dry-run", false, "show what rsync would copy")
 	noIndex := fs.Bool("no-index", false, "skip indexing afterwards")
+	verbose := fs.Bool("verbose", false, "print the rsync command and raw output")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
@@ -241,33 +250,243 @@ func cmdSync(ctx context.Context, args []string, out io.Writer) error {
 	if len(c.Remotes) == 0 {
 		return fmt.Errorf("no [[remote]] in %s (see silt config init)", c.Path())
 	}
-	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
+	opts := sync.Options{Only: *remote, DryRun: *dry, Verbose: *verbose}
+	if *verbose {
+		opts.Log = func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
+	}
+	if !g.json && !*verbose && isTTY(out) && isTTY(os.Stderr) {
+		opts.Progress = func(label string) func() { return spinner(os.Stderr, label) }
+	}
+	results := sync.Run(ctx, c, opts)
+
 	failed, synced := 0, 0
-	for _, r := range sync.Run(ctx, c, *remote, *dry, logf) {
+	for _, r := range results {
 		switch {
 		case r.Err != nil:
 			failed++
-			fmt.Fprintf(os.Stderr, "  %s/%s: %v\n", r.Remote, r.Source, r.Err)
 		case !r.Skipped:
 			synced++
 		}
 	}
-	if synced == 0 && failed == 0 {
-		fmt.Fprintln(os.Stderr, "silt: nothing to sync (no matching remote, or no transcript directories found there)")
+	doIndex := !*dry && !*noIndex
+	failure := func() error {
+		if failed > 0 {
+			return fmt.Errorf("%d remote sync(s) failed", failed)
+		}
+		return nil
 	}
-	if !*dry && !*noIndex {
-		st, err := indexOnce(ctx, c, false, true)
+	if g.json {
+		var hosts []hostStats
+		if doIndex {
+			if hosts, err = indexByHost(ctx, c, false, true); err != nil {
+				return err
+			}
+		}
+		if err := writeJSON(out, syncJSON(results, hosts)); err != nil {
+			return err
+		}
+		return failure()
+	}
+	printSyncSummary(out, results)
+	if synced == 0 && failed == 0 {
+		fmt.Fprintln(out, "nothing to sync (no matching remote, or no transcript directories found there)")
+	}
+	if doIndex {
+		hosts, err := indexByHost(ctx, c, false, true)
 		if err != nil {
 			return err
 		}
-		if err := report(out, g, st, false); err != nil {
-			return err
+		printIndexSummary(out, hosts)
+	}
+	return failure()
+}
+
+// hostStats is one host's share of an index pass, so sync can attribute new
+// sessions and events to the remote they came from.
+type hostStats struct {
+	Host  string
+	Stats ingest.Stats
+}
+
+func indexByHost(ctx context.Context, c *config.Config, force, wait bool) ([]hostStats, error) {
+	var out []hostStats
+	err := withIndexer(ctx, c, force, wait, func(ix *ingest.Indexer) {
+		var order []string
+		groups := map[string][]ingest.Target{}
+		for _, t := range ingest.Targets(c) {
+			if _, ok := groups[t.Host]; !ok {
+				order = append(order, t.Host)
+			}
+			groups[t.Host] = append(groups[t.Host], t)
+		}
+		for _, h := range order {
+			out = append(out, hostStats{Host: h, Stats: ix.Run(ctx, groups[h])})
+		}
+	})
+	return out, err
+}
+
+func printSyncSummary(out io.Writer, results []sync.Result) {
+	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	for _, r := range results {
+		var detail string
+		switch r.State() {
+		case "synced", "would-sync":
+			detail = fmt.Sprintf("%d %s, %s", r.Files, plural(r.Files, "transcript"), formatBytes(r.Bytes))
+		case "up-to-date":
+			detail = "no changes"
+		case "failed":
+			detail = r.Err.Error()
+		}
+		line := fmt.Sprintf("%s/%s\t%s", r.Remote, r.Source, r.Summary())
+		if detail != "" {
+			line += "\t" + detail
+		}
+		if r.Duration > 0 {
+			line += fmt.Sprintf("\t%s", r.Duration.Round(100*time.Millisecond))
+		}
+		fmt.Fprintln(tw, line)
+	}
+	tw.Flush()
+	for _, r := range results {
+		if r.Err == nil {
+			continue
+		}
+		if tail := r.StderrTail(); tail != "" {
+			for _, l := range strings.Split(tail, "\n") {
+				fmt.Fprintf(out, "  %s\n", l)
+			}
+		}
+		fmt.Fprintf(out, "  hint: %s\n", r.Hint())
+	}
+}
+
+func printIndexSummary(out io.Writer, hosts []hostStats) {
+	shown := false
+	for _, h := range hosts {
+		st := h.Stats
+		if st.Changed == 0 && st.Removed == 0 && st.Sessions == 0 && st.Events == 0 && len(st.Errors) == 0 {
+			continue
+		}
+		shown = true
+		var parts []string
+		if st.Sessions > 0 {
+			parts = append(parts, fmt.Sprintf("+%d %s", st.Sessions, plural(st.Sessions, "session")))
+		}
+		if st.Events > 0 {
+			parts = append(parts, fmt.Sprintf("+%d events", st.Events))
+		}
+		if st.Removed > 0 {
+			parts = append(parts, fmt.Sprintf("-%d removed", st.Removed))
+		}
+		if len(parts) == 0 {
+			parts = append(parts, "no new sessions")
+		}
+		fmt.Fprintf(out, "%s: %s\n", h.Host, strings.Join(parts, ", "))
+		for _, e := range st.Errors {
+			fmt.Fprintf(out, "  %s: error: %s\n", h.Host, e)
 		}
 	}
-	if failed > 0 {
-		return fmt.Errorf("%d remote sync(s) failed", failed)
+	if !shown {
+		fmt.Fprintln(out, "index: up to date")
 	}
-	return nil
+}
+
+type syncSourceJSON struct {
+	Remote  string  `json:"remote"`
+	Source  string  `json:"source"`
+	Status  string  `json:"status"`
+	Files   int     `json:"files"`
+	Bytes   int64   `json:"bytes"`
+	Seconds float64 `json:"seconds"`
+	Error   string  `json:"error,omitempty"`
+	Stderr  string  `json:"stderr,omitempty"`
+	Hint    string  `json:"hint,omitempty"`
+}
+
+type syncIndexJSON struct {
+	Host     string   `json:"host"`
+	Files    int      `json:"files"`
+	Changed  int      `json:"changed"`
+	Removed  int      `json:"removed"`
+	Sessions int      `json:"sessions"`
+	Events   int      `json:"events"`
+	Errors   []string `json:"errors,omitempty"`
+}
+
+type syncDoc struct {
+	Sources []syncSourceJSON `json:"sources"`
+	Index   []syncIndexJSON  `json:"index,omitempty"`
+}
+
+func syncJSON(results []sync.Result, hosts []hostStats) syncDoc {
+	doc := syncDoc{Sources: []syncSourceJSON{}}
+	for _, r := range results {
+		row := syncSourceJSON{Remote: r.Remote, Source: r.Source, Status: r.State(), Files: r.Files, Bytes: r.Bytes, Seconds: r.Duration.Seconds()}
+		if r.Err != nil {
+			row.Error = r.Err.Error()
+			row.Stderr = r.StderrTail()
+			row.Hint = r.Hint()
+		}
+		doc.Sources = append(doc.Sources, row)
+	}
+	for _, h := range hosts {
+		doc.Index = append(doc.Index, syncIndexJSON{Host: h.Host, Files: h.Stats.Files, Changed: h.Stats.Changed, Removed: h.Stats.Removed, Sessions: h.Stats.Sessions, Events: h.Stats.Events, Errors: h.Stats.Errors})
+	}
+	return doc
+}
+
+func isTTY(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// spinner shows a one-line progress display until the returned stop function is called.
+func spinner(w io.Writer, label string) func() {
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+		start := time.Now()
+		t := time.NewTicker(100 * time.Millisecond)
+		defer t.Stop()
+		for i := 0; ; i++ {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				fmt.Fprintf(w, "\r\033[K%s syncing %s %s", frames[i%len(frames)], label, time.Since(start).Round(time.Second))
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+		fmt.Fprint(w, "\r\033[K")
+	}
+}
+
+func formatBytes(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	}
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
 }
 
 func cmdSessions(ctx context.Context, args []string, out io.Writer) error {
