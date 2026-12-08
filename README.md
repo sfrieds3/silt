@@ -33,14 +33,16 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt export SESSION [--around SEQ] [-C N] [--from/--to SEQ] [--format md]` | Render a session or window as a compact Markdown digest for handoff: messages, tool calls, error results, summaries, and timestamps, without successful tool output or harness bookkeeping. |
 | `silt sql "SELECT …"` | Read-only SQL. See `silt schema`. |
 | `silt stats` | Sessions and events per host and source. |
+| `silt doctor [--json]` | Check config, the writer lock, index schema and full-text integrity, recorded files vs. disk, local mirrors, and any checkout tracker config. Exits nonzero on failure. |
 | `silt prune --older-than 90d [filters] [--mirror] [--dry-run]` | Drop old sessions from the index, with the usual `--project`/`--host`/`--source`/`--kind` filters. The index is a cache, so source transcripts stay; `--mirror` also deletes the matching mirrored files, and `--dry-run` only reports what would go. |
 | `silt mcp [--refresh] [--refresh-interval DUR]` | MCP server on stdio with `silt_search`, `silt_grep`, `silt_sql`, and `silt_stats`, plus the `search-read-refine` and `session-recap` prompts and the `silt://sessions` resources. `silt_sql` includes recipes for browsing sessions and reading a session window in `silt schema`. `--refresh` re-indexes incrementally before tool calls, throttled by `refresh_interval` (config, default `30s`; `--refresh-interval` overrides it, `0s` re-indexes every call). |
-| `silt mcp [--refresh]` | MCP server on stdio with `silt_sessions`, `silt_search`, `silt_grep`, `silt_read`, `silt_tree`, and `silt_sql`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
 
 **Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--tool`, `--model`, `--branch`, `--cwd`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.
 
 **SQL views:** `silt schema` also lists read-only views that pre-join events to session metadata: `v_user_messages`, `v_assistant_messages`, `v_tool_calls`, `v_tool_results`, `v_edits`, and `v_files`. Instead of repeating the same joins, query them directly, e.g. `silt sql "SELECT session_id, title FROM v_edits WHERE project = '/path/to/repo' ORDER BY ended_at DESC"`.
+
+`doctor` reports `PASS`, `FAIL`, or `SKIP` for each check. It does not repair, migrate, or create an index. SQLite requires a write-capable connection for the FTS integrity check, but the transaction is rolled back; if another silt process holds the writer lock, rerun once it finishes. The command does not run configured source commands or contact remotes. Stale mirror directories are those for disabled or unconfigured remotes or sources; retained transcripts pruned by a remote are normal. In a checkout with `.tdo/config.json`, `doctor` checks the tracker block locally; use `tdo tracker status` to check approval, authentication, or delivery.
 
 ## Using it from agents
 

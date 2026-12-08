@@ -46,9 +46,9 @@ Usage:
   silt sql "SELECT ..."                    read-only SQL (silt schema for tables)
   silt schema                              print the SQL schema
   silt stats                               sessions/events per host and source
+  silt doctor                              check index, mirror, and configuration health
   silt prune --older-than 90d [filters] [--mirror] [--dry-run]
                                           drop old sessions from the index (optionally mirrored files)
-  silt mcp [--refresh] [--refresh-interval DUR]  MCP server on stdio (tools: silt_search/grep/sql)
   silt config [init|path|show]             manage ~/.config/silt/config.toml
   silt version
 
@@ -121,6 +121,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return cmdStats(ctx, rest, out)
 	case "prune":
 		return cmdPrune(ctx, rest, out)
+	case "doctor":
+		return cmdDoctor(ctx, rest, out)
 	case "mcp":
 		return cmdMCP(ctx, rest)
 	case "config":

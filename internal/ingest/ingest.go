@@ -174,7 +174,7 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if d.IsDir() || !matches(t.Source, t.Root, p) {
+		if d.IsDir() || !Matches(t.Source, t.Root, p) {
 			return nil
 		}
 		info, err := d.Info()
@@ -598,11 +598,11 @@ func sessionIDFor(tx *sql.Tx, base, path string) (string, error) {
 	}
 }
 
-// matches reports whether the file at p should be indexed. Include and exclude patterns are
+// Matches reports whether the file at p should be indexed. Include and exclude patterns are
 // matched against the path relative to root: a pattern without a slash matches the basename
 // at any depth, a pattern with a slash is anchored at the root, and ** spans directories.
 // Exclude wins over include.
-func matches(s config.Source, root, p string) bool {
+func Matches(s config.Source, root, p string) bool {
 	rel, err := filepath.Rel(root, p)
 	if err != nil {
 		rel = p

@@ -108,7 +108,7 @@ func TestMatches(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := matches(tt.src, root, tt.path); got != tt.want {
+			if got := Matches(tt.src, root, tt.path); got != tt.want {
 				t.Fatalf("matches(%v, %q) = %v, want %v", tt.src.Include, tt.path, got, tt.want)
 			}
 		})

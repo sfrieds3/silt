@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,7 +155,7 @@ func Open(path string) (*Store, error) {
 	}
 	// _txlock=immediate takes the write lock at BEGIN, so writers queue on busy_timeout
 	// instead of failing a read→write upgrade mid-transaction.
-	dsn := "file:" + path + "?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+	dsn := sqliteURI(path) + "?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -203,10 +204,12 @@ func initSchema(db *sql.DB) error {
 // migrate or refresh the index, so it records health problems in Warnings instead: an
 // index from another schema or binary version, or one older than its transcript files.
 func OpenReadOnly(path string) (*Store, error) {
-	if _, err := os.Stat(path); err != nil {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil, fmt.Errorf("no index at %s; run `silt index` first", path)
+	} else if err != nil {
+		return nil, err
 	}
-	dsn := "file:" + path + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(10000)"
+	dsn := sqliteURI(path) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(10000)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -269,6 +272,11 @@ func (s *Store) staleWarnings() []string {
 		example = fmt.Sprintf("%s and %d more", stale[0], len(stale)-1)
 	}
 	return []string{fmt.Sprintf("index is older than its transcripts (%s); run `silt index`", example)}
+}
+
+func sqliteURI(path string) string {
+	// Escape filename characters that SQLite interprets as URI parameters or fragments.
+	return "file:" + (&url.URL{Path: path}).EscapedPath()
 }
 
 func (s *Store) Close() error { return s.DB.Close() }
