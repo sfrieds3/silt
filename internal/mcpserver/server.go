@@ -55,7 +55,7 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 
 	mcp.AddTool(s, &mcp.Tool{Name: "silt_sessions", Annotations: ro,
-		Description: "List past agent sessions newest first, with title, first prompt, project, branch, dates, and event count. Filter by project (default: all), host, source, kind, since/until."},
+		Description: "List past agent sessions newest first, with title, first prompt, project, branch, dates, and event count. Filter by project (default: all), host, source, kind, tool, model, branch, cwd, since/until."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a sessionsArgs) (*mcp.CallToolResult, any, error) {
 			pre(ctx)
 			rows, err := q.Sessions(ctx, a.Filter, a.Limit)
@@ -63,7 +63,7 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "silt_search", Annotations: ro,
-		Description: "Full-text search (SQLite FTS5, bm25-ranked, stemmed) over every message, tool call, and tool result in past sessions. Returns snippets with session id and seq; pass them to silt_read with around=seq."},
+		Description: "Full-text search (SQLite FTS5, bm25-ranked, stemmed) over every message, tool call, and tool result in past sessions. Filter by project, host, source, kind, tool, model, branch, cwd, dates, or session. Returns snippets with session id and seq; pass them to silt_read with around=seq."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a searchArgs) (*mcp.CallToolResult, any, error) {
 			pre(ctx)
 			hits, err := q.Search(ctx, a.Query, a.SearchOpts)

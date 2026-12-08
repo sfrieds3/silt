@@ -36,6 +36,8 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 "$silt" index | grep -q '0 re-indexed' || fail "second index should be incremental"
 "$silt" search "parser panic" --json | grep -q '"session": "ci/pi/smoke-1"' || fail "search"
 "$silt" sessions --project /work/demo-app --json | grep -q '"events": 4' || fail "sessions"
+"$silt" sessions --cwd /work/demo-app --json | grep -q '"events": 4' || fail "cwd filter"
+"$silt" search "parser panic" --tool bash --json | grep -q '"tool": "bash"' || fail "tool filter"
 "$silt" read smoke-1 --around 3 -C 1 | grep -q 'index out of range' || fail "read"
 [[ $("$silt" sql "SELECT count(*) FROM events" --json | tr -d ' \n') == *'"rows":[[4]]'* ]] || fail "sql"
 if "$silt" sql "DELETE FROM events" 2>/dev/null; then fail "sql must be read-only"; fi

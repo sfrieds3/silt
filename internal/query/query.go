@@ -25,6 +25,10 @@ type Filter struct {
 	Host    string `json:"host,omitempty" jsonschema:"machine label, e.g. a remote name"`
 	Source  string `json:"source,omitempty" jsonschema:"source name, e.g. pi, claude, codex"`
 	Kind    string `json:"kind,omitempty" jsonschema:"session kind: main, subagent, side"`
+	Tool    string `json:"tool,omitempty" jsonschema:"event tool, e.g. bash or edit (when listing sessions, only sessions that used it)"`
+	Model   string `json:"model,omitempty" jsonschema:"model id from the session's model list"`
+	Branch  string `json:"branch,omitempty" jsonschema:"git branch the session ran on"`
+	Cwd     string `json:"cwd,omitempty" jsonschema:"working directory the session started in, e.g. one worktree"`
 	Since   string `json:"since,omitempty" jsonschema:"only after this time: RFC3339 date or relative like 7d, 12h, 2w"`
 	Until   string `json:"until,omitempty" jsonschema:"only before this time (same formats as since)"`
 	Session string `json:"session,omitempty" jsonschema:"restrict to one session id (or unique prefix of its native id)"`
@@ -49,7 +53,7 @@ type SessionRow struct {
 
 // Sessions lists sessions newest first.
 func (q Q) Sessions(ctx context.Context, f Filter, limit int) ([]SessionRow, error) {
-	where, args, err := f.where("s")
+	where, args, err := f.sessionWhere("s")
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +124,10 @@ func (q Q) search(ctx context.Context, match string, o SearchOpts) ([]Hit, error
 		where += andOrWhere(where) + "e.role = ?"
 		args = append(args, o.Role)
 	}
+	if o.Tool != "" {
+		where += andOrWhere(where) + "e.tool = ?"
+		args = append(args, o.Tool)
+	}
 	sqlq := `SELECT e.session_id, e.seq, coalesce(e.ts,''), e.kind, coalesce(e.role,''), coalesce(e.tool,''),
 		snippet(events_fts, 0, '«', '»', ' … ', 24), coalesce(s.title,''), coalesce(s.project,''), bm25(events_fts) AS score
 		FROM events_fts JOIN events e ON e.rowid = events_fts.rowid JOIN sessions s ON s.id = e.session_id
@@ -170,6 +178,10 @@ func (q Q) Grep(ctx context.Context, pattern string, o GrepOpts) ([]Hit, error) 
 	if o.Role != "" {
 		where += andOrWhere(where) + "e.role = ?"
 		args = append(args, o.Role)
+	}
+	if o.Tool != "" {
+		where += andOrWhere(where) + "e.tool = ?"
+		args = append(args, o.Tool)
 	}
 	limit := clamp(o.Limit, 20, 200)
 	rows, err := q.DB.QueryContext(ctx, `SELECT e.session_id, e.seq, coalesce(e.ts,''), e.kind, coalesce(e.role,''), coalesce(e.tool,''),
@@ -396,6 +408,17 @@ func (q Q) resolve(ctx context.Context, s string) (string, error) {
 	return "", fmt.Errorf("session %q is ambiguous: %s", s, strings.Join(ids, ", "))
 }
 
+// sessionWhere adds session-level filters, including "used this tool" for the
+// tool filter. Event queries apply the tool filter to the matching event instead.
+func (f Filter) sessionWhere(alias string) (string, []any, error) {
+	where, args, err := f.where(alias)
+	if err != nil || f.Tool == "" {
+		return where, args, err
+	}
+	where += andOrWhere(where) + "EXISTS (SELECT 1 FROM events ev WHERE ev.session_id = " + alias + ".id AND ev.tool = ?)"
+	return where, append(args, f.Tool), nil
+}
+
 func (f Filter) where(alias string) (string, []any, error) {
 	var conds []string
 	var args []any
@@ -415,6 +438,19 @@ func (f Filter) where(alias string) (string, []any, error) {
 	}
 	if f.Kind != "" {
 		add(alias+".kind = ?", f.Kind)
+	}
+	if f.Model != "" {
+		add("instr(',' || coalesce("+alias+".models,'') || ',', ',' || ? || ',') > 0", f.Model)
+	}
+	if f.Branch != "" {
+		add(alias+".branch = ?", f.Branch)
+	}
+	if f.Cwd != "" {
+		cwd := f.Cwd
+		if abs, err := filepath.Abs(cwd); err == nil {
+			cwd = abs
+		}
+		add(alias+".cwd = ?", cwd)
 	}
 	if f.Session != "" {
 		add("("+alias+".id = ? OR "+alias+".native_id LIKE ? || '%')", f.Session, f.Session)
