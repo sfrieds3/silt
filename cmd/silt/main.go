@@ -66,6 +66,7 @@ func main() {
 		}
 	}
 	mcpserver.Version = version
+	store.Version = version
 	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "silt:", err)
 		os.Exit(1)
@@ -166,6 +167,14 @@ func loadCfg(g globals) (*config.Config, error) {
 	return c, nil
 }
 
+// warnIndex prints advisory health problems from a read-only open. The index is a cache,
+// so a stale or foreign index is a warning with the fix, never a failed command.
+func warnIndex(s *store.Store) {
+	for _, w := range s.Warnings() {
+		fmt.Fprintln(os.Stderr, "silt: warning:", w)
+	}
+}
+
 func openRO(g globals) (query.Q, func(), error) {
 	c, err := loadCfg(g)
 	if err != nil {
@@ -175,6 +184,7 @@ func openRO(g globals) (query.Q, func(), error) {
 	if err != nil {
 		return query.Q{}, nil, err
 	}
+	warnIndex(s)
 	return query.Q{DB: s.DB}, func() { s.Close() }, nil
 }
 
@@ -924,6 +934,7 @@ func cmdMCP(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	warnIndex(s)
 	return mcpserver.Run(ctx, query.Q{DB: s.DB}, before)
 }
 

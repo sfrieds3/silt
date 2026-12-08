@@ -17,6 +17,15 @@ import (
 
 const schemaVersion = 3
 
+// Version is the running binary's version, set by main. It is recorded in the index so a
+// read-only open can tell when the index was written by a different silt build.
+var Version = "dev"
+
+const (
+	metaSchemaVersion = "schema_version"
+	metaSiltVersion   = "silt_version"
+)
+
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files (
@@ -98,7 +107,13 @@ END;
 type Store struct {
 	DB   *sql.DB
 	Path string
+
+	warnings []string
 }
+
+// Warnings reports index health problems found while opening the index. They are advisory:
+// the index is a cache, so callers print them and suggest `silt index` instead of failing.
+func (s *Store) Warnings() []string { return s.warnings }
 
 // DefaultPath is $XDG_DATA_HOME/silt/index.db.
 func DefaultPath() string {
@@ -138,7 +153,7 @@ func Open(path string) (*Store, error) {
 func initSchema(db *sql.DB) error {
 	var v string
 	// A fresh index has no meta table yet; the scan error just leaves v empty.
-	_ = db.QueryRow(`SELECT value FROM meta WHERE key='schema_version'`).Scan(&v)
+	_ = db.QueryRow(`SELECT value FROM meta WHERE key=?`, metaSchemaVersion).Scan(&v)
 	if v != "" && v != fmt.Sprint(schemaVersion) {
 		// The index is a disposable cache rebuilt from transcripts, so a mismatched schema
 		// is reset in place rather than making the user delete the database by hand.
@@ -158,11 +173,14 @@ func initSchema(db *sql.DB) error {
 	if _, err := db.Exec(schema); err != nil {
 		return fmt.Errorf("init schema: %w", err)
 	}
-	_, _ = db.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)`, fmt.Sprint(schemaVersion))
+	_, _ = db.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)`, metaSchemaVersion, fmt.Sprint(schemaVersion))
+	_, _ = db.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)`, metaSiltVersion, Version)
 	return nil
 }
 
-// OpenReadOnly opens the index with writes disabled, for user-supplied SQL.
+// OpenReadOnly opens the index with writes disabled, for user-supplied SQL. It cannot
+// migrate or refresh the index, so it records health problems in Warnings instead: an
+// index from another schema or binary version, or one older than its transcript files.
 func OpenReadOnly(path string) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("no index at %s; run `silt index` first", path)
@@ -172,7 +190,64 @@ func OpenReadOnly(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{DB: db, Path: path}, nil
+	s := &Store{DB: db, Path: path}
+	s.warnings = s.healthWarnings()
+	return s, nil
+}
+
+// healthWarnings checks the metadata a reader depends on without touching the index. A
+// query error means a table is missing, which the schema warning already explains.
+func (s *Store) healthWarnings() []string {
+	var out []string
+	var schema string
+	if err := s.DB.QueryRow(`SELECT value FROM meta WHERE key=?`, metaSchemaVersion).Scan(&schema); err != nil {
+		out = append(out, "index has no schema version; run `silt index` to rebuild it")
+	} else if schema != fmt.Sprint(schemaVersion) {
+		out = append(out, fmt.Sprintf("index schema v%s does not match this silt (v%d); run `silt index` to rebuild it", schema, schemaVersion))
+	}
+	var written string
+	if err := s.DB.QueryRow(`SELECT value FROM meta WHERE key=?`, metaSiltVersion).Scan(&written); err == nil &&
+		written != "" && written != Version && written != "dev" && Version != "dev" {
+		out = append(out, fmt.Sprintf("index was written by silt %s, this is silt %s; run `silt index` to refresh it", written, Version))
+	}
+	return append(out, s.staleWarnings()...)
+}
+
+// staleWarnings compares each indexed file with the transcript on disk. Size or mtime
+// differs exactly when the indexer would re-parse it, so this is the same staleness test
+// `silt index` uses. Command sources have virtual paths and are skipped.
+func (s *Store) staleWarnings() []string {
+	rows, err := s.DB.Query(`SELECT path, size, mtime FROM files ORDER BY path`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var stale []string
+	for rows.Next() {
+		var path string
+		var size, mtime int64
+		if err := rows.Scan(&path, &size, &mtime); err != nil {
+			return nil
+		}
+		if strings.HasPrefix(path, "command:") {
+			continue
+		}
+		fi, err := os.Stat(path)
+		if err != nil {
+			continue // removed or unreadable files are an index-run concern, not a stale read
+		}
+		if fi.Size() != size || fi.ModTime().UnixNano() != mtime {
+			stale = append(stale, path)
+		}
+	}
+	if err := rows.Err(); err != nil || len(stale) == 0 {
+		return nil
+	}
+	example := stale[0]
+	if len(stale) > 1 {
+		example = fmt.Sprintf("%s and %d more", stale[0], len(stale)-1)
+	}
+	return []string{fmt.Sprintf("index is older than its transcripts (%s); run `silt index`", example)}
 }
 
 func (s *Store) Close() error { return s.DB.Close() }
