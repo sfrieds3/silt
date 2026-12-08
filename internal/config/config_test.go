@@ -72,3 +72,16 @@ func TestExampleParses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEnvExclude(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.toml")
+	os.WriteFile(p, []byte("[[source]]\nname=\"pi\"\nroot=\"/tmp/x\"\nexclude=[\"a\"]\n"), 0o600)
+	t.Setenv("SILT_EXCLUDE", "sess-1, sess-2")
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Sources[0].Exclude, ","); got != "a,sess-1,sess-2" {
+		t.Fatalf("exclude %q", got)
+	}
+}

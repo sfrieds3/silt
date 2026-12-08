@@ -134,6 +134,22 @@ func (c *Config) finish() error {
 			return fmt.Errorf("redact %q: %w", r, err)
 		}
 	}
+	// SILT_EXCLUDE (comma-separated path substrings or globs) is appended to every source's
+	// exclude list, e.g. to build an eval index that omits the sessions where answers were written.
+	var extra []string
+	for _, x := range strings.Split(os.Getenv("SILT_EXCLUDE"), ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			extra = append(extra, x)
+		}
+	}
+	for i := range c.Sources {
+		c.Sources[i].Exclude = append(c.Sources[i].Exclude, extra...)
+	}
+	for i := range c.Remotes {
+		for j := range c.Remotes[i].Sources {
+			c.Remotes[i].Sources[j].Exclude = append(c.Remotes[i].Sources[j].Exclude, extra...)
+		}
+	}
 	seen := map[string]bool{}
 	for i := range c.Sources {
 		if err := checkSource(&c.Sources[i], seen, true); err != nil {

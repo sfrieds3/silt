@@ -423,7 +423,15 @@ func cmdMCP(ctx context.Context, args []string) error {
 				fmt.Fprintf(os.Stderr, "silt: refresh: %v %v\n", err, st.Errors)
 			}
 		}
-		before(ctx)
+		// Create the schema now (fast) so the read-only handle can open, then index in the
+		// background: a first full index can take seconds, longer than clients wait for
+		// initialize. Tool calls block on the mutex until that first pass finishes.
+		rw, err := store.Open(c.Index)
+		if err != nil {
+			return err
+		}
+		rw.Close()
+		go before(ctx)
 	}
 	s, err := store.OpenReadOnly(c.Index)
 	if err != nil {
