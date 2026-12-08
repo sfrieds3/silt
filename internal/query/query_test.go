@@ -197,6 +197,38 @@ func TestGrep(t *testing.T) {
 	}
 }
 
+// Search orders hits purely by bm25 score (best match first); it applies no recency
+// boost, and Grep leaves Score zero.
+func TestSearchRanksByBM25Score(t *testing.T) {
+	ctx := context.Background()
+	c, _, _ := setup(t)
+	index(t, c)
+	q := ro(t, c)
+
+	hits, err := q.Search(ctx, "parser", query.SearchOpts{Limit: 20})
+	if err != nil || len(hits) < 2 {
+		t.Fatalf("want several hits to compare ranks: %v %+v", err, hits)
+	}
+	if hits[0].Score == 0 {
+		t.Fatal("search did not populate bm25 scores")
+	}
+	for i := 1; i < len(hits); i++ {
+		if hits[i].Score < hits[i-1].Score {
+			t.Fatalf("hits are not in bm25 order: %v then %v", hits[i-1].Score, hits[i].Score)
+		}
+	}
+
+	grep, err := q.Grep(ctx, `parser`, query.GrepOpts{})
+	if err != nil || len(grep) == 0 {
+		t.Fatalf("grep %v %+v", err, grep)
+	}
+	for _, h := range grep {
+		if h.Score != 0 {
+			t.Fatalf("grep should leave Score zero, got %v", h.Score)
+		}
+	}
+}
+
 func TestParseTime(t *testing.T) {
 	for _, s := range []string{"7d", "12h", "2026-01-31", "2026-01-31T10:00:00Z"} {
 		if _, err := query.ParseTime(s); err != nil {

@@ -94,7 +94,8 @@ type SearchOpts struct {
 	Raw   bool   `json:"raw_fts,omitempty" jsonschema:"treat query as raw FTS5 syntax (AND/OR/NOT, NEAR, \"phrases\", prefix*); default quotes each word"`
 }
 
-// Search runs FTS5 over event text, ranked by bm25 with a mild recency boost.
+// Search runs FTS5 over event text, ranked by bm25 (best match first). Recency does
+// not affect the order; it is a plain score sort.
 func (q Q) Search(ctx context.Context, text string, o SearchOpts) ([]Hit, error) {
 	if o.Raw {
 		return q.search(ctx, text, o)
