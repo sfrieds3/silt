@@ -36,6 +36,7 @@ Usage:
   silt search QUERY [filters] [--role R] [-n N] [--fts]
   silt grep PATTERN [filters] [--role R] [-n N]
   silt read SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--raw]
+  silt resume SESSION                     print the command that reopens a session
   silt sql "SELECT ..."                    read-only SQL (silt schema for tables)
   silt schema                              print the SQL schema
   silt stats                               sessions/events per host and source
@@ -91,6 +92,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return cmdGrep(ctx, rest, out)
 	case "read", "show":
 		return cmdRead(ctx, rest, out)
+	case "resume":
+		return cmdResume(ctx, rest, out)
 	case "sql", "query":
 		return cmdSQL(ctx, rest, out)
 	case "schema":
@@ -655,6 +658,38 @@ func cmdRead(ctx context.Context, args []string, out io.Writer) error {
 	}
 	_, err = io.WriteString(out, text)
 	return err
+}
+
+func cmdResume(ctx context.Context, args []string, out io.Writer) error {
+	var g globals
+	fs := newFlags("resume", &g)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: silt resume SESSION")
+	}
+	q, done, err := openRO(g)
+	if err != nil {
+		return err
+	}
+	defer done()
+	info, err := q.Resume(ctx, pos[0])
+	if err != nil || g.json {
+		return orJSON(out, info, err)
+	}
+	if info.Command == "" {
+		fmt.Fprintf(out, "no resume command for %s (%s)\n", info.Session, info.Source)
+	} else if info.Cwd != "" {
+		fmt.Fprintf(out, "cd %s && %s\n", query.ShellArg(info.Cwd), info.Command)
+	} else {
+		fmt.Fprintln(out, info.Command)
+	}
+	if info.Note != "" {
+		fmt.Fprintln(out, info.Note)
+	}
+	return nil
 }
 
 func cmdSQL(ctx context.Context, args []string, out io.Writer) error {
