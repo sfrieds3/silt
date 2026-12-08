@@ -26,9 +26,16 @@ type claudeEntry struct {
 	CustomTitle string `json:"customTitle"`
 	Summary     string `json:"summary"`
 	Message     *struct {
+		ID      string          `json:"id"`
 		Role    string          `json:"role"`
 		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
+		Usage   *struct {
+			InputTokens              int64 `json:"input_tokens"`
+			OutputTokens             int64 `json:"output_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
 	} `json:"message"`
 }
 
@@ -86,7 +93,7 @@ func (Claude) ParseFrom(path string, r io.Reader, start Progress) (Result, Progr
 			p.Session.Branch = e.GitBranch
 		}
 		ev := model.Event{Seq: seq, EntryID: e.UUID, ParentID: e.ParentUUID, TS: ts, Off: off, Len: len(line), Kind: "message"}
-		if !claudeMessage(&p.Session, &ev, e) || strings.TrimSpace(ev.Text) == "" {
+		if !claudeMessage(&p, &ev, e) || strings.TrimSpace(ev.Text) == "" {
 			return
 		}
 		p.Events = append(p.Events, ev)
@@ -97,8 +104,14 @@ func (Claude) ParseFrom(path string, r io.Reader, start Progress) (Result, Progr
 	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, next, err
 }
 
-func claudeMessage(s *model.Session, ev *model.Event, e claudeEntry) bool {
+func claudeMessage(p *model.Parsed, ev *model.Event, e claudeEntry) bool {
 	m := e.Message
+	s := &p.Session
+	if m.Usage != nil {
+		p.Usage = append(p.Usage, model.Usage{Key: usageKey(m.ID, ev.Seq), Seq: ev.Seq, TS: ev.TS, Model: m.Model,
+			Input: m.Usage.InputTokens, Output: m.Usage.OutputTokens,
+			CacheRead: m.Usage.CacheReadInputTokens, CacheWrite: m.Usage.CacheCreationInputTokens})
+	}
 	var str string
 	if json.Unmarshal(m.Content, &str) == nil {
 		if e.IsMeta || strings.HasPrefix(str, "<local-command") || strings.HasPrefix(str, "<command-") {

@@ -28,6 +28,7 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt read SESSION [--around SEQ] [-C N] [--from/--to SEQ] [--raw]` | Read a window of a session in order. `--raw` adds the verbatim transcript JSON. |
 | `silt sql "SELECT …"` | Read-only SQL. See `silt schema`. |
 | `silt stats` | Sessions and events per host and source. |
+| `silt cost [filters] [--by session\|project\|model] [-n N]` | Token totals and estimated spend from the usage records in transcripts. Recorded provider cost is used when present; otherwise `[[price]]` rates (USD per million tokens) estimate it. Filters are the same as every query command. |
 | `silt mcp [--refresh]` | MCP server on stdio with `silt_sessions`, `silt_search`, `silt_grep`, `silt_read`, and `silt_sql`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
 
@@ -66,6 +67,17 @@ Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recu
 `SILT_EXCLUDE` (comma-separated globs, with the same semantics as `exclude`) adds exclusions to every source, which is useful for building a separate index with `SILT_INDEX` that omits particular sessions, as an eval does to hide its answer key.
 
 Built-in redaction masks common token formats (API keys, GitHub, GitLab, and Slack tokens, AWS keys, bearer tokens, private keys, `password=…`) before text reaches the index. Add your own patterns with `redact = ['regex', …]`. The raw transcripts are not modified. `silt read --raw` shows the raw line, so treat the index and its output as private.
+
+`silt cost` reads the token usage that Pi, Claude Code, and Codex record per model call. Pi transcripts often include the provider's own cost, which is used directly; other sources are estimated from a small built-in price table. Override or extend it with `[[price]]` entries, where `model` is a prefix and rates are USD per million tokens:
+
+```toml
+[[price]]
+model = "demo-model"   # matches demo-model and demo-model-2
+input = 3.0
+output = 15.0
+cache_read = 0.3
+cache_write = 3.75
+```
 
 ## Other machines
 

@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -68,6 +68,21 @@ CREATE TABLE IF NOT EXISTS events (
   UNIQUE(session_id, seq)
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+CREATE TABLE IF NOT EXISTS usage (
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  event_key TEXT NOT NULL,     -- stable per-call id, so repeated transcript lines count once
+  seq INTEGER NOT NULL,
+  ts TEXT,
+  model TEXT,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL,               -- provider-reported cost; NULL means estimate from rates
+  PRIMARY KEY(session_id, event_key)
+);
+CREATE INDEX IF NOT EXISTS usage_model ON usage(model);
+CREATE INDEX IF NOT EXISTS usage_session ON usage(session_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
   text, tool, content='events', content_rowid='rowid', tokenize='porter unicode61'
 );
@@ -120,6 +135,7 @@ func Open(path string) (*Store, error) {
 		// rather than making the user delete it by hand.
 		for _, q := range []string{
 			`DROP TABLE IF EXISTS events_fts`,
+			`DROP TABLE IF EXISTS usage`,
 			`DROP TABLE IF EXISTS events`,
 			`DROP TABLE IF EXISTS sessions`,
 			`DROP TABLE IF EXISTS files`,

@@ -85,7 +85,7 @@ func TestIncrementalAppend(t *testing.T) {
 	path := filepath.Join(src, "s1.jsonl")
 	initial := line(`{"type":"session","id":"sess-1","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app"}`) +
 		line(`{"type":"message","id":"m1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":[{"type":"text","text":"first prompt"}]}}`) +
-		line(`{"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","model":"demo-model","content":[{"type":"text","text":"first answer"}]}}`)
+		line(`{"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","model":"demo-model","content":[{"type":"text","text":"first answer"}],"usage":{"input":100,"output":10,"cacheRead":20,"cacheWrite":0}}}`)
 	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestIncrementalAppend(t *testing.T) {
 
 	// Two complete lines plus an unterminated one that is still being written.
 	partial := `{"type":"message","id":"m5","timestamp":"2026-01-02T03:04:10.000Z","message":{"role":"user","content":[{"type":"text","text":"partial line"}]}}`
-	appendTo(t, path, line(`{"type":"message","id":"m3","timestamp":"2026-01-02T03:05:00.000Z","message":{"role":"assistant","model":"demo-model-2","content":[{"type":"text","text":"second answer"}]}}`)+
+	appendTo(t, path, line(`{"type":"message","id":"m3","timestamp":"2026-01-02T03:05:00.000Z","message":{"role":"assistant","model":"demo-model-2","content":[{"type":"text","text":"second answer"}],"usage":{"input":50,"output":5,"cacheRead":0,"cacheWrite":10}}}`)+
 		line(`{"type":"message","id":"m4","timestamp":"2026-01-02T03:06:00.000Z","message":{"role":"user","content":[{"type":"text","text":"third prompt"}]}}`)+
 		partial)
 
@@ -134,6 +134,14 @@ func TestIncrementalAppend(t *testing.T) {
 	if nEvents != 4 || models != "demo-model,demo-model-2" || ended != "2026-01-02T03:06:00.000Z" {
 		t.Fatalf("merged session: models=%q ended=%q n=%d", models, ended, nEvents)
 	}
+	var usageRows int
+	var usageInput int64
+	if err := s.DB.QueryRow(`SELECT count(*), coalesce(sum(input_tokens),0) FROM usage`).Scan(&usageRows, &usageInput); err != nil {
+		t.Fatal(err)
+	}
+	if usageRows != 2 || usageInput != 150 {
+		t.Fatalf("usage after append: rows=%d input=%d", usageRows, usageInput)
+	}
 
 	// Completing the partial line makes it a complete line that the next run consumes.
 	appendTo(t, path, "\n")
@@ -161,6 +169,9 @@ func TestIncrementalAppend(t *testing.T) {
 	}
 	if n := count(t, s, `SELECT n_events FROM sessions WHERE native_id='sess-1'`); n != 2 {
 		t.Fatalf("n_events after shrink: %d", n)
+	}
+	if n := count(t, s, `SELECT count(*) FROM usage`); n != 1 {
+		t.Fatalf("usage after shrink: %d", n)
 	}
 	if n := count(t, s, `SELECT count(*) FROM sessions`); n != 1 {
 		t.Fatalf("sessions after shrink: %d", n)
