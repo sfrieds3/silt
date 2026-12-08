@@ -6,6 +6,10 @@ default:
 build:
     go build -o bin/silt ./cmd/silt
 
+# Build and install silt onto PATH (GOPATH/bin).
+install: build
+    go install ./cmd/silt
+
 # Run the test suite.
 test:
     go test ./...
