@@ -104,17 +104,18 @@ func TestCodex(t *testing.T) {
 	}
 }
 
+const genericFixture = `{"sid":"g1","at":1767323045000,"msg":{"who":"user","body":"hello demo"}}
+{"sid":"g2","at":"2026-01-02T03:04:05Z","msg":{"who":"assistant","body":"other session"}}
+{"sid":"g1","at":1767323046,"msg":{"who":"assistant","body":"hi"}}
+not json
+`
+
 func TestGeneric(t *testing.T) {
 	g, err := NewGeneric(map[string]string{"session": "sid", "text": "msg.body", "role": "msg.who", "ts": "at"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := `{"sid":"g1","at":1767323045000,"msg":{"who":"user","body":"hello demo"}}
-{"sid":"g2","at":"2026-01-02T03:04:05Z","msg":{"who":"assistant","body":"other session"}}
-{"sid":"g1","at":1767323046,"msg":{"who":"assistant","body":"hi"}}
-not json
-`
-	res, err := g.Parse("/g/log.jsonl", strings.NewReader(in))
+	res, err := g.Parse("/g/log.jsonl", strings.NewReader(genericFixture))
 	ps := res.Parsed
 	if err != nil || len(ps) != 2 {
 		t.Fatal(err, len(ps))
