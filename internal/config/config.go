@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/sfrieds3/silt/internal/adapter"
@@ -49,11 +50,15 @@ type Config struct {
 	Redact   []string       `toml:"redact"`   // extra regexes to redact at ingest
 	Pricing  []pricing.Rate `toml:"price"`    // USD per million tokens, overriding built-in estimates
 	Defaults *bool          `toml:"defaults"` // index built-in local sources when no [[source]] is set (default true)
-	Sources  []Source       `toml:"source"`
-	Remotes  []Remote       `toml:"remote"`
+	// RefreshInterval throttles `mcp --refresh` re-indexing, e.g. "30s" (default)
+	// or "0s" to re-index before every tool call.
+	RefreshInterval string   `toml:"refresh_interval"`
+	Sources         []Source `toml:"source"`
+	Remotes         []Remote `toml:"remote"`
 
-	path     string
-	explicit bool
+	path         string
+	explicit     bool
+	refreshEvery time.Duration
 }
 
 // DefaultPath is $XDG_CONFIG_HOME/silt/config.toml.
@@ -99,6 +104,10 @@ func Load(path string) (*Config, error) {
 
 // Path is the config file location (which may not exist).
 func (c *Config) Path() string { return c.path }
+
+// RefreshEvery is the parsed refresh_interval: how often `mcp --refresh` may re-index.
+// Zero means no throttle.
+func (c *Config) RefreshEvery() time.Duration { return c.refreshEvery }
 
 // FromFile reports whether a config file was read.
 func (c *Config) FromFile() bool { return c.explicit }
@@ -161,6 +170,14 @@ func (c *Config) finish() error {
 			return fmt.Errorf("price %s: rates must be >= 0", p.Model)
 		}
 	}
+	if c.RefreshInterval == "" {
+		c.RefreshInterval = "30s"
+	}
+	d, err := time.ParseDuration(c.RefreshInterval)
+	if err != nil || d < 0 {
+		return fmt.Errorf("refresh_interval %q: want a non-negative duration like 30s", c.RefreshInterval)
+	}
+	c.refreshEvery = d
 	// SILT_EXCLUDE (comma-separated globs) is appended to every source's
 	// exclude list, e.g. to build an eval index that omits the sessions where answers were written.
 	var extra []string
@@ -310,6 +327,7 @@ const Example = `# silt indexes the local sources below plus any [[remote]] host
 # mirror = "~/.local/share/silt/mirror"   # rsync target for [[remote]] transcripts
 # host = "laptop"                         # label for this machine (default: short hostname)
 # redact = ['(?i)internal-token-[a-z0-9]+'] # extra secret patterns, on top of built-ins
+# refresh_interval = "30s"                # mcp --refresh re-indexes at most this often; "0s" = every call
 
 # Optional price overrides for the cost report, in USD per million tokens. Model is a prefix,
 # so "claude-sonnet" covers every sonnet variant. Unlisted models still count tokens but
