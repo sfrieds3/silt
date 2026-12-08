@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,7 +52,7 @@ func TestSyncDefaultsSkipsMissingLocations(t *testing.T) {
 	}
 
 	var logs []string
-	res := Run(context.Background(), c, "", false, func(f string, a ...any) { logs = append(logs, f) })
+	res := Run(context.Background(), c, Options{Log: func(f string, a ...any) { logs = append(logs, f) }})
 	got := map[string]string{}
 	for _, r := range res {
 		switch {
@@ -84,7 +85,7 @@ func TestSyncDefaultsSkipsMissingLocations(t *testing.T) {
 
 	// Pruning on the remote never deletes mirrored history.
 	os.Remove(filepath.Join(remote, ".pi/agent/sessions/--work-demo-app--/s1.jsonl"))
-	Run(context.Background(), c, "", false, func(string, ...any) {})
+	Run(context.Background(), c, Options{})
 	if _, err := os.Stat(filepath.Join(mirror, "box/pi/--work-demo-app--/s1.jsonl")); err != nil {
 		t.Error("mirror lost a transcript the remote pruned")
 	}
@@ -99,7 +100,7 @@ func TestExplicitMissingRootFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := Run(context.Background(), c, "", false, func(string, ...any) {})
+	res := Run(context.Background(), c, Options{})
 	if len(res) != 1 || res[0].Err == nil {
 		t.Fatalf("explicit root that does not exist must fail loudly: %+v", res)
 	}
@@ -118,5 +119,65 @@ func TestProbeQuotesPaths(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(remote, "pwned")); err == nil {
 		t.Fatal("probe executed a path as a command")
+	}
+}
+
+func TestParseTransfers(t *testing.T) {
+	out := strings.Join([]string{
+		"sending incremental file list",
+		">f+++++++++|10|new.jsonl",
+		">f.s.......|25|changed.jsonl",
+		"cd+++++++++|96|dir/",
+		".f          |99|unchanged.jsonl",
+		"sent 35 bytes  received 12 bytes  0.01 bytes/sec",
+	}, "\n")
+	files, bytes := parseTransfers(out)
+	if files != 2 || bytes != 35 {
+		t.Fatalf("got %d files, %d bytes; want 2 files, 35 bytes", files, bytes)
+	}
+}
+
+func TestArgsUsesItemizeFormat(t *testing.T) {
+	args := strings.Join(Args("box", config.Source{Root: "~/.pi/agent/sessions", Include: []string{"*.jsonl"}}, "/m/box/pi", false), " ")
+	if !strings.Contains(args, "--out-format=%i|%l|%n") {
+		t.Errorf("args should itemize transfers: %q", args)
+	}
+	if strings.Contains(args, "stats1") {
+		t.Errorf("args should not print rsync stats: %q", args)
+	}
+}
+
+func TestResultHint(t *testing.T) {
+	cases := []struct {
+		name string
+		r    Result
+		want string
+	}{
+		{"auth", Result{SSH: "box", Err: errors.New("exit status 255"), Stderr: "user@box: Permission denied (publickey)."}, "key auth"},
+		{"unreachable", Result{SSH: "box", Err: errors.New("exit status 255"), Stderr: "ssh: Could not resolve hostname box"}, "unreachable"},
+		{"generic", Result{SSH: "box", Err: errors.New("exit status 23")}, "check ssh access"},
+	}
+	for _, tc := range cases {
+		if got := tc.r.Hint(); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: hint %q does not contain %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestResultState(t *testing.T) {
+	cases := []struct {
+		r    Result
+		want string
+	}{
+		{Result{Skipped: true}, "skipped"},
+		{Result{Err: errors.New("boom")}, "failed"},
+		{Result{}, "up-to-date"},
+		{Result{Files: 2}, "synced"},
+		{Result{Files: 2, DryRun: true}, "would-sync"},
+	}
+	for _, tc := range cases {
+		if got := tc.r.State(); got != tc.want {
+			t.Errorf("%+v: got %q want %q", tc.r, got, tc.want)
+		}
 	}
 }
