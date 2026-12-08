@@ -33,6 +33,8 @@ Usage:
   silt index [--force] [--dry-run] [--quiet]   refresh the index from configured sources
   silt sync [--remote NAME] [--dry-run] [--verbose] [--json]   rsync remote transcripts into the mirror, then index
   silt sessions [filters] [-n N]          list sessions, newest first
+  silt projects [filters] [-n N]          summarize sessions, events, and last activity per project
+  silt branches [filters] [-n N]          summarize them per project branch
   silt search QUERY [filters] [--role R] [-n N] [--context N] [--fts]
   silt grep PATTERN [filters] [--role R] [-n N] [--context N]
   silt read SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--raw]
@@ -88,6 +90,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return cmdSync(ctx, rest, out)
 	case "sessions", "ls":
 		return cmdSessions(ctx, rest, out)
+	case "projects":
+		return cmdProjects(ctx, rest, out)
+	case "branches":
+		return cmdBranches(ctx, rest, out)
 	case "search", "s":
 		return cmdSearch(ctx, rest, out)
 	case "grep", "g":
@@ -624,6 +630,60 @@ func cmdSessions(ctx context.Context, args []string, out io.Writer) error {
 			title = r.FirstPrompt
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n", day(r.EndedAt), hostSource(r.Host, r.Source, r.Kind), filepath.Base(r.Project), r.Events, oneLine(title, 60), r.ID)
+	}
+	return tw.Flush()
+}
+
+func cmdProjects(ctx context.Context, args []string, out io.Writer) error {
+	var g globals
+	var f query.Filter
+	fs := newFlags("projects", &g)
+	filterFlags(fs, &f)
+	n := fs.Int("n", 50, "limit")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	normProject(&f)
+	q, done, err := openRO(g)
+	if err != nil {
+		return err
+	}
+	defer done()
+	rows, err := q.Projects(ctx, f, *n)
+	if err != nil || g.json {
+		return orJSON(out, rows, err)
+	}
+	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "PROJECT\tSESSIONS\tEVENTS\tLAST ACTIVITY")
+	for _, r := range rows {
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%s\n", r.Project, r.Sessions, r.Events, day(r.LastActivity))
+	}
+	return tw.Flush()
+}
+
+func cmdBranches(ctx context.Context, args []string, out io.Writer) error {
+	var g globals
+	var f query.Filter
+	fs := newFlags("branches", &g)
+	filterFlags(fs, &f)
+	n := fs.Int("n", 50, "limit")
+	if _, err := parse(fs, args); err != nil {
+		return err
+	}
+	normProject(&f)
+	q, done, err := openRO(g)
+	if err != nil {
+		return err
+	}
+	defer done()
+	rows, err := q.Branches(ctx, f, *n)
+	if err != nil || g.json {
+		return orJSON(out, rows, err)
+	}
+	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "PROJECT\tBRANCH\tSESSIONS\tEVENTS\tLAST ACTIVITY")
+	for _, r := range rows {
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", r.Project, r.Branch, r.Sessions, r.Events, day(r.LastActivity))
 	}
 	return tw.Flush()
 }

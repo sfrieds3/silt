@@ -61,6 +61,58 @@ func ro(t *testing.T, c *config.Config) query.Q {
 	return query.Q{DB: s.DB}
 }
 
+func setBranch(t *testing.T, path, branch string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(line(`{"type":"custom","customType":"worktree-selection","data":{"branchLabel":"` + branch + `"}}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectsAndBranches(t *testing.T) {
+	ctx := context.Background()
+	c, src, _ := setup(t)
+	setBranch(t, filepath.Join(src, "a.jsonl"), "feat/shared")
+	setBranch(t, filepath.Join(src, "wt", "b.jsonl"), "feat/shared")
+	index(t, c)
+	q := ro(t, c)
+
+	projects, err := q.Projects(ctx, query.Filter{}, 10)
+	if err != nil || len(projects) != 2 {
+		t.Fatalf("projects %v %+v", err, projects)
+	}
+	byName := map[string]query.ProjectRow{}
+	for _, p := range projects {
+		byName[p.Project] = p
+	}
+	// The worktree session folds into its repo project.
+	if p := byName["/work/demo-app"]; p.Sessions != 2 || p.Events != 4 || p.LastActivity == "" {
+		t.Fatalf("demo-app summary: %+v", p)
+	}
+	if p := byName["/work/other"]; p.Sessions != 1 || p.Events != 2 {
+		t.Fatalf("other summary: %+v", p)
+	}
+	if only, _ := q.Projects(ctx, query.Filter{Project: "/work/other"}, 10); len(only) != 1 || only[0].Project != "/work/other" {
+		t.Fatalf("filtered projects: %+v", only)
+	}
+
+	branches, err := q.Branches(ctx, query.Filter{}, 10)
+	if err != nil || len(branches) != 1 {
+		t.Fatalf("branches %v %+v", err, branches)
+	}
+	if b := branches[0]; b.Project != "/work/demo-app" || b.Branch != "feat/shared" || b.Sessions != 2 || b.Events != 4 || b.LastActivity == "" {
+		t.Fatalf("branch summary: %+v", b)
+	}
+	// A session without a branch is not a branch row, and filters still apply.
+	if none, _ := q.Branches(ctx, query.Filter{Project: "/work/other"}, 10); len(none) != 0 {
+		t.Fatalf("branches should skip branch-less sessions: %+v", none)
+	}
+}
+
 func TestIndexSearchReadSQL(t *testing.T) {
 	ctx := context.Background()
 	c, src, _ := setup(t)

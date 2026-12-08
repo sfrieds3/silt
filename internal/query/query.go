@@ -75,6 +75,73 @@ func (q Q) Sessions(ctx context.Context, f Filter, limit int) ([]SessionRow, err
 	return out, rows.Err()
 }
 
+// ProjectRow is one project's share of the index: how many sessions and events
+// it holds, and when it was last active.
+type ProjectRow struct {
+	Project      string `json:"project"`
+	Sessions     int    `json:"sessions"`
+	Events       int    `json:"events"`
+	LastActivity string `json:"last_activity,omitempty"`
+}
+
+// Projects summarizes sessions by project, most recently active first.
+func (q Q) Projects(ctx context.Context, f Filter, limit int) ([]ProjectRow, error) {
+	where, args, err := f.where("s")
+	if err != nil {
+		return nil, err
+	}
+	where += andOrWhere(where) + "coalesce(s.project,'') != ''"
+	rows, err := q.DB.QueryContext(ctx, `SELECT coalesce(s.project,''), count(*), coalesce(sum(s.n_events),0), coalesce(max(s.ended_at),'')
+		FROM sessions s`+where+` GROUP BY coalesce(s.project,'') ORDER BY coalesce(max(s.ended_at),'') DESC, 1 LIMIT ?`, append(args, clamp(limit, 50, 1000))...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProjectRow
+	for rows.Next() {
+		var r ProjectRow
+		if err := rows.Scan(&r.Project, &r.Sessions, &r.Events, &r.LastActivity); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// BranchRow is one project branch's share of the index.
+type BranchRow struct {
+	Project      string `json:"project"`
+	Branch       string `json:"branch"`
+	Sessions     int    `json:"sessions"`
+	Events       int    `json:"events"`
+	LastActivity string `json:"last_activity,omitempty"`
+}
+
+// Branches summarizes sessions by project and branch, most recently active first.
+// Sessions without a branch are omitted; Projects covers every session.
+func (q Q) Branches(ctx context.Context, f Filter, limit int) ([]BranchRow, error) {
+	where, args, err := f.where("s")
+	if err != nil {
+		return nil, err
+	}
+	where += andOrWhere(where) + "coalesce(s.branch,'') != ''"
+	rows, err := q.DB.QueryContext(ctx, `SELECT coalesce(s.project,''), coalesce(s.branch,''), count(*), coalesce(sum(s.n_events),0), coalesce(max(s.ended_at),'')
+		FROM sessions s`+where+` GROUP BY coalesce(s.project,''), coalesce(s.branch,'') ORDER BY coalesce(max(s.ended_at),'') DESC, 1, 2 LIMIT ?`, append(args, clamp(limit, 50, 1000))...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BranchRow
+	for rows.Next() {
+		var r BranchRow
+		if err := rows.Scan(&r.Project, &r.Branch, &r.Sessions, &r.Events, &r.LastActivity); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // Hit is one search result.
 type Hit struct {
 	Session string `json:"session"`
