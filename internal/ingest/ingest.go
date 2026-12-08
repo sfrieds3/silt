@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
 	"io"
 	"io/fs"
@@ -203,12 +204,15 @@ func (ix *Indexer) write(t Target, path string, oldID, size, mtime int64, parsed
 		return err
 	}
 	fileID, _ := res.LastInsertId()
-	sessStmt, err := tx.Prepare(`INSERT OR REPLACE INTO sessions(id, host, source, native_id, file_id, file, kind, parent_id, cwd, project, branch, title, first_prompt, started_at, ended_at, models, n_events)
+	// Plain INSERTs: ids built below are unique per file, and a conflict should fail the file
+	// loudly instead of silently replacing a row (for sessions, REPLACE also cascades to its
+	// events and deletes another file's data).
+	sessStmt, err := tx.Prepare(`INSERT INTO sessions(id, host, source, native_id, file_id, file, kind, parent_id, cwd, project, branch, title, first_prompt, started_at, ended_at, models, n_events)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
-	evStmt, err := tx.Prepare(`INSERT OR REPLACE INTO events(session_id, seq, entry_id, parent_id, ts, kind, role, tool, text, off, len) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+	evStmt, err := tx.Prepare(`INSERT INTO events(session_id, seq, entry_id, parent_id, ts, kind, role, tool, text, off, len) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -225,6 +229,9 @@ func (ix *Indexer) write(t Target, path string, oldID, size, mtime int64, parsed
 		// Claude subagent transcripts reuse the parent's sessionId; keep them distinct.
 		if t.Source.Adapter == "claude-code" && s.Kind == "subagent" && !strings.Contains(s.NativeID, "agent-") {
 			sid = store.SessionID(t.Host, t.Source.Name, s.NativeID+"/"+filepath.Base(path))
+		}
+		if sid, err = sessionIDFor(tx, sid, path); err != nil {
+			return err
 		}
 		_, err := sessStmt.Exec(sid, t.Host, t.Source.Name, s.NativeID, fileID, path, s.Kind, nullable(parent),
 			s.Cwd, ProjectOf(s.Cwd), s.Branch, ix.Redact.Apply(s.Title), ix.Redact.Apply(s.FirstPrompt),
@@ -245,6 +252,33 @@ func (ix *Indexer) write(t Target, path string, oldID, size, mtime int64, parsed
 	}
 	st.Changed++
 	return nil
+}
+
+// sessionIDFor returns base if no session owns it yet, otherwise a file-qualified variant.
+// One native id can appear in several files (rotated logs, resumed rollouts, a generic-jsonl
+// session field split across files), but events are keyed by (session_id, seq) where seq is a
+// line number within one file. Files therefore must not share a session id, or they replace
+// each other's events: the first file indexed keeps the plain id and the rest get an id built
+// from their name, which stays the same as long as the plain id is taken.
+func sessionIDFor(tx *sql.Tx, base, path string) (string, error) {
+	file := filepath.Base(path)
+	for n := 0; ; n++ {
+		id := base
+		switch {
+		case n == 1:
+			id = base + "/" + file
+		case n > 1:
+			id = fmt.Sprintf("%s/%s-%d", base, file, n-1)
+		}
+		var one int
+		err := tx.QueryRow(`SELECT 1 FROM sessions WHERE id = ?`, id).Scan(&one)
+		if err == sql.ErrNoRows {
+			return id, nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
 }
 
 func matches(s config.Source, p string) bool {

@@ -247,7 +247,7 @@ func (q Q) SQL(ctx context.Context, stmt string, limit int) (*SQLResult, error) 
 
 // Schema is the description agents get for SQL.
 const Schema = `Tables (SQLite, read-only):
-  sessions(id TEXT PK 'host/source/native_id', host, source, native_id, kind 'main|subagent|side',
+  sessions(id TEXT PK 'host/source/native_id (file-qualified if shared)', host, source, native_id, kind 'main|subagent|side',
            parent_id, cwd, project, branch, title, first_prompt, started_at, ended_at (ISO-8601 UTC),
            models 'comma-separated', n_events, file)
   events(rowid, session_id → sessions.id, seq 'line index in transcript', entry_id, parent_id, ts,
