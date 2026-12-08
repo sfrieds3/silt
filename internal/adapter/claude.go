@@ -32,13 +32,13 @@ type claudeEntry struct {
 	} `json:"message"`
 }
 
-func (Claude) Parse(path string, r io.Reader) ([]model.Parsed, error) {
-	ps, _, err := Claude{}.ParseFrom(path, r, Progress{})
-	return ps, err
+func (Claude) Parse(path string, r io.Reader) (Result, error) {
+	res, _, err := Claude{}.ParseFrom(path, r, Progress{})
+	return res, err
 }
 
 // ParseFrom resumes a Claude transcript at start.
-func (Claude) ParseFrom(path string, r io.Reader, start Progress) ([]model.Parsed, Progress, error) {
+func (Claude) ParseFrom(path string, r io.Reader, start Progress) (Result, Progress, error) {
 	p := model.Parsed{Session: model.Session{NativeID: stem(path), Kind: "main"}}
 	if strings.Contains(path, "/subagents/") {
 		p.Session.Kind = "subagent"
@@ -50,9 +50,10 @@ func (Claude) ParseFrom(path string, r io.Reader, start Progress) ([]model.Parse
 		}
 	}
 	customTitle := ""
+	skipped := 0
 	next, err := eachLineAt(r, start, func(seq int, off int64, line []byte) {
 		var e claudeEntry
-		if json.Unmarshal(line, &e) != nil {
+		if !decodeLine(line, &e, &skipped) {
 			return
 		}
 		switch e.Type {
@@ -93,7 +94,7 @@ func (Claude) ParseFrom(path string, r io.Reader, start Progress) ([]model.Parse
 	if customTitle != "" {
 		p.Session.Title = customTitle
 	}
-	return []model.Parsed{p}, next, err
+	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, next, err
 }
 
 func claudeMessage(s *model.Session, ev *model.Event, e claudeEntry) bool {

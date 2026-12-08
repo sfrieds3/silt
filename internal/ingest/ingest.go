@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -153,16 +154,22 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 			if p == t.Root && os.IsNotExist(err) {
 				return filepath.SkipAll
 			}
+			// Record and keep walking so a partial index is visible instead of silent.
+			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, err))
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if d.IsDir() || !matches(t.Source, p) {
+		if d.IsDir() || !matches(t.Source, t.Root, p) {
 			return nil
 		}
 		info, err := d.Info()
 		if err != nil {
+			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, err))
 			return nil
 		}
 		seen[p] = true
@@ -187,7 +194,7 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 				appending = false
 			}
 		}
-		var parsed []model.Parsed
+		var parsed adapter.Result
 		var progress adapter.Progress
 		var perr error
 		if inc, resumable := ad.(adapter.Incremental); resumable {
@@ -202,7 +209,7 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 				}
 			}
 			parsed, perr = ad.Parse(p, f)
-			progress = adapter.Progress{Seq: maxSeq(parsed) + 1, Off: info.Size()}
+			progress = adapter.Progress{Seq: maxSeq(parsed.Parsed) + 1, Off: info.Size()}
 		}
 		f.Close()
 		if perr != nil {
@@ -210,10 +217,13 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 			return nil
 		}
 		oldID := fi.ID
+		if parsed.Skipped > 0 {
+			st.Errors = append(st.Errors, fmt.Sprintf("%s: %d malformed JSONL line(s) skipped", p, parsed.Skipped))
+		}
 		if !ok {
 			oldID = 0
 		}
-		if err := ix.write(t, p, oldID, info.Size(), info.ModTime().UnixNano(), progress, parsed, appending, st); err != nil {
+		if err := ix.write(t, p, oldID, info.Size(), info.ModTime().UnixNano(), progress, parsed.Parsed, appending, st); err != nil {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, err))
 		}
 		ix.progress(t, *st, false)
@@ -263,10 +273,13 @@ func (ix *Indexer) runCommand(ctx context.Context, t Target, st *Stats) {
 		return
 	}
 	oldID := fi.ID
+	if parsed.Skipped > 0 {
+		st.Errors = append(st.Errors, fmt.Sprintf("source %s: %d malformed NDJSON line(s) skipped", t.Source.Name, parsed.Skipped))
+	}
 	if !ok {
 		oldID = 0
 	}
-	if err := ix.write(t, virt, oldID, int64(len(out)), sig, progress, parsed, false, st); err != nil {
+	if err := ix.write(t, virt, oldID, int64(len(out)), sig, progress, parsed.Parsed, false, st); err != nil {
 		st.Errors = append(st.Errors, err.Error())
 	}
 }
@@ -564,19 +577,58 @@ func sessionIDFor(tx *sql.Tx, base, path string) (string, error) {
 	}
 }
 
-func matches(s config.Source, p string) bool {
-	base := filepath.Base(p)
+// matches reports whether the file at p should be indexed. Include and exclude patterns are
+// matched against the path relative to root: a pattern without a slash matches the basename
+// at any depth, a pattern with a slash is anchored at the root, and ** spans directories.
+// Exclude wins over include.
+func matches(s config.Source, root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil {
+		rel = p
+	}
 	for _, x := range s.Exclude {
-		if ok, _ := filepath.Match(x, base); ok || strings.Contains(p, x) {
+		if globMatch(x, rel) {
 			return false
 		}
 	}
 	for _, g := range s.Include {
-		if ok, _ := filepath.Match(g, base); ok {
+		if globMatch(g, rel) {
 			return true
 		}
 	}
 	return false
+}
+
+// globMatch matches a slash-separated glob against rel. A pattern without a slash matches
+// the basename, so *.jsonl applies at any depth. Otherwise each segment is matched with
+// filepath.Match, and a ** segment matches zero or more whole segments.
+func globMatch(pattern, rel string) bool {
+	pattern = filepath.ToSlash(pattern)
+	rel = filepath.ToSlash(rel)
+	if !strings.Contains(pattern, "/") {
+		ok, _ := filepath.Match(pattern, path.Base(rel))
+		return ok
+	}
+	return matchSegments(strings.Split(pattern, "/"), strings.Split(rel, "/"))
+}
+
+func matchSegments(pattern, name []string) bool {
+	if len(pattern) == 0 {
+		return len(name) == 0
+	}
+	if pattern[0] == "**" {
+		for i := 0; i <= len(name); i++ {
+			if matchSegments(pattern[1:], name[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(name) == 0 {
+		return false
+	}
+	ok, _ := filepath.Match(pattern[0], name[0])
+	return ok && matchSegments(pattern[1:], name[1:])
 }
 
 func nullable(s string) any {

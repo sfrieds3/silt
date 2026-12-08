@@ -17,9 +17,13 @@ not json
 `
 
 func TestPi(t *testing.T) {
-	ps, err := Pi{}.Parse("/x/sessions/2026_sess-1.jsonl", strings.NewReader(piFixture))
+	res, err := Pi{}.Parse("/x/sessions/2026_sess-1.jsonl", strings.NewReader(piFixture))
+	ps := res.Parsed
 	if err != nil || len(ps) != 1 {
 		t.Fatal(err, len(ps))
+	}
+	if res.Skipped != 1 {
+		t.Fatalf("skipped %d, want 1", res.Skipped)
 	}
 	p := ps[0]
 	s := p.Session
@@ -55,7 +59,8 @@ const claudeFixture = `{"type":"user","uuid":"u1","parentUuid":null,"timestamp":
 `
 
 func TestClaude(t *testing.T) {
-	ps, err := Claude{}.Parse("/p/-work-demo-app/cs-1.jsonl", strings.NewReader(claudeFixture))
+	res, err := Claude{}.Parse("/p/-work-demo-app/cs-1.jsonl", strings.NewReader(claudeFixture))
+	ps := res.Parsed
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +75,8 @@ func TestClaude(t *testing.T) {
 		t.Fatalf("%+v", p.Events)
 	}
 	sub, _ := Claude{}.Parse("/p/-work-demo-app/cs-1/subagents/agent-1.jsonl", strings.NewReader(claudeFixture))
-	if sub[0].Session.Kind != "subagent" || sub[0].Session.ParentNative != "cs-1" {
-		t.Fatalf("subagent %+v", sub[0].Session)
+	if sub.Parsed[0].Session.Kind != "subagent" || sub.Parsed[0].Session.ParentNative != "cs-1" {
+		t.Fatalf("subagent %+v", sub.Parsed[0].Session)
 	}
 }
 
@@ -85,7 +90,8 @@ const codexFixture = `{"timestamp":"2026-01-02T03:04:05.000Z","type":"session_me
 `
 
 func TestCodex(t *testing.T) {
-	ps, err := Codex{}.Parse("/c/rollout-x.jsonl", strings.NewReader(codexFixture))
+	res, err := Codex{}.Parse("/c/rollout-x.jsonl", strings.NewReader(codexFixture))
+	ps := res.Parsed
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,10 +112,15 @@ func TestGeneric(t *testing.T) {
 	in := `{"sid":"g1","at":1767323045000,"msg":{"who":"user","body":"hello demo"}}
 {"sid":"g2","at":"2026-01-02T03:04:05Z","msg":{"who":"assistant","body":"other session"}}
 {"sid":"g1","at":1767323046,"msg":{"who":"assistant","body":"hi"}}
+not json
 `
-	ps, err := g.Parse("/g/log.jsonl", strings.NewReader(in))
+	res, err := g.Parse("/g/log.jsonl", strings.NewReader(in))
+	ps := res.Parsed
 	if err != nil || len(ps) != 2 {
 		t.Fatal(err, len(ps))
+	}
+	if res.Skipped != 1 {
+		t.Fatalf("skipped %d, want 1", res.Skipped)
 	}
 	if ps[0].Session.NativeID != "g1" || len(ps[0].Events) != 2 || ps[0].Session.FirstPrompt != "hello demo" {
 		t.Fatalf("%+v", ps[0])

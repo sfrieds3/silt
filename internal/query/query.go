@@ -1,5 +1,5 @@
-// Package query implements the four retrieval operations shared by the CLI and MCP server:
-// sessions, search, read, and read-only SQL.
+// Package query implements the retrieval operations shared by the CLI and MCP server:
+// sessions, search, grep, read, and read-only SQL.
 package query
 
 import (
@@ -73,16 +73,17 @@ func (q Q) Sessions(ctx context.Context, f Filter, limit int) ([]SessionRow, err
 
 // Hit is one search result.
 type Hit struct {
-	Session string  `json:"session"`
-	Seq     int     `json:"seq"`
-	TS      string  `json:"ts,omitempty"`
-	Kind    string  `json:"kind"`
-	Role    string  `json:"role,omitempty"`
-	Tool    string  `json:"tool,omitempty"`
-	Snippet string  `json:"snippet"`
-	Title   string  `json:"title,omitempty"`
-	Project string  `json:"project,omitempty"`
-	Score   float64 `json:"score"`
+	Session string `json:"session"`
+	Seq     int    `json:"seq"`
+	TS      string `json:"ts,omitempty"`
+	Kind    string `json:"kind"`
+	Role    string `json:"role,omitempty"`
+	Tool    string `json:"tool,omitempty"`
+	Snippet string `json:"snippet"`
+	Title   string `json:"title,omitempty"`
+	Project string `json:"project,omitempty"`
+	// Score is the bm25 rank for Search; Grep leaves it zero.
+	Score float64 `json:"score,omitempty"`
 }
 
 // SearchOpts tunes search.
@@ -141,6 +142,110 @@ func (q Q) search(ctx context.Context, match string, o SearchOpts) ([]Hit, error
 	}
 	return out, rows.Err()
 }
+
+// GrepOpts tunes regex search.
+type GrepOpts struct {
+	Filter
+	Role  string `json:"role,omitempty" jsonschema:"only events with this role: user, assistant, tool, system"`
+	Limit int    `json:"limit,omitempty" jsonschema:"max hits (default 20, max 200)"`
+}
+
+// Grep runs a Go regular expression over event text, reusing Search's filters and
+// hit shape. Results are newest first, and the scan stops after the hit limit or
+// the same 20s timeout as SQL so a pathological pattern cannot hang the caller.
+func (q Q) Grep(ctx context.Context, pattern string, o GrepOpts) ([]Hit, error) {
+	if pattern == "" {
+		return nil, fmt.Errorf("empty pattern")
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("bad pattern: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	where, args, err := o.Filter.where("s")
+	if err != nil {
+		return nil, err
+	}
+	if o.Role != "" {
+		where += andOrWhere(where) + "e.role = ?"
+		args = append(args, o.Role)
+	}
+	limit := clamp(o.Limit, 20, 200)
+	rows, err := q.DB.QueryContext(ctx, `SELECT e.session_id, e.seq, coalesce(e.ts,''), e.kind, coalesce(e.role,''), coalesce(e.tool,''),
+		e.text, coalesce(s.title,''), coalesce(s.project,'')
+		FROM events e JOIN sessions s ON s.id = e.session_id`+where+` ORDER BY coalesce(e.ts,'') DESC, e.seq DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Hit
+	for rows.Next() {
+		var h Hit
+		var text string
+		if err := rows.Scan(&h.Session, &h.Seq, &h.TS, &h.Kind, &h.Role, &h.Tool, &text, &h.Title, &h.Project); err != nil {
+			return nil, err
+		}
+		snip := grepSnippet(re, text)
+		if snip == "" {
+			continue
+		}
+		h.Snippet = snip
+		out = append(out, h)
+		if len(out) >= limit {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// grepSnippet renders the first regex match in s with «» around it and a window of
+// context on each side, flattened to one line like the FTS5 snippet() output.
+func grepSnippet(re *regexp.Regexp, s string) string {
+	loc := re.FindStringIndex(s)
+	if loc == nil {
+		return ""
+	}
+	const window = 160
+	start, end := loc[0]-window, loc[1]+window
+	if start < 0 {
+		start = 0
+	}
+	for start > 0 && !utf8.RuneStart(s[start]) {
+		start--
+	}
+	if i := strings.LastIndexAny(s[start:loc[0]], " \n\t"); i >= 0 {
+		start += i + 1 // start at a word boundary instead of mid-word
+	}
+	if end > len(s) {
+		end = len(s)
+	}
+	for end < len(s) && !utf8.RuneStart(s[end]) {
+		end++
+	}
+	match := s[loc[0]:loc[1]]
+	if utf8.RuneCountInString(match) > 200 {
+		match = short(match, 200)
+	}
+	var b strings.Builder
+	if start > 0 {
+		b.WriteString("… ")
+	}
+	b.WriteString(s[start:loc[0]])
+	b.WriteString("«")
+	b.WriteString(match)
+	b.WriteString("»")
+	b.WriteString(s[loc[1]:end])
+	if end < len(s) {
+		b.WriteString(" …")
+	}
+	return flat(b.String())
+}
+
+func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // ReadOpts selects a window of a session.
 type ReadOpts struct {

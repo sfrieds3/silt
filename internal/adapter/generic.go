@@ -35,18 +35,19 @@ func NewGeneric(fields map[string]string) (Generic, error) {
 	return Generic{fields: f}, nil
 }
 
-func (g Generic) Parse(path string, r io.Reader) ([]model.Parsed, error) {
-	ps, _, err := g.ParseFrom(path, r, Progress{})
-	return ps, err
+func (g Generic) Parse(path string, r io.Reader) (Result, error) {
+	res, _, err := g.ParseFrom(path, r, Progress{})
+	return res, err
 }
 
 // ParseFrom resumes a generic JSONL file at start.
-func (g Generic) ParseFrom(path string, r io.Reader, start Progress) ([]model.Parsed, Progress, error) {
+func (g Generic) ParseFrom(path string, r io.Reader, start Progress) (Result, Progress, error) {
 	order := []string{}
 	by := map[string]*model.Parsed{}
+	skipped := 0
 	next, err := eachLineAt(r, start, func(seq int, off int64, line []byte) {
 		var rec map[string]any
-		if json.Unmarshal(line, &rec) != nil {
+		if !decodeLine(line, &rec, &skipped) {
 			return
 		}
 		sid := str(dig(rec, g.fields["session"]))
@@ -100,7 +101,7 @@ func (g Generic) ParseFrom(path string, r io.Reader, start Progress) ([]model.Pa
 	for _, k := range order {
 		out = append(out, *by[k])
 	}
-	return out, next, err
+	return Result{Parsed: out, Skipped: skipped}, next, err
 }
 
 func dig(rec map[string]any, path string) any {

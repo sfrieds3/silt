@@ -39,17 +39,18 @@ type piEntry struct {
 // noisy custom message types that carry no task information.
 var piNoise = []string{"timer", "post-compaction", "model-mode"}
 
-func (Pi) Parse(path string, r io.Reader) ([]model.Parsed, error) {
-	ps, _, err := Pi{}.ParseFrom(path, r, Progress{})
-	return ps, err
+func (Pi) Parse(path string, r io.Reader) (Result, error) {
+	res, _, err := Pi{}.ParseFrom(path, r, Progress{})
+	return res, err
 }
 
 // ParseFrom resumes a Pi transcript at start.
-func (Pi) ParseFrom(path string, r io.Reader, start Progress) ([]model.Parsed, Progress, error) {
+func (Pi) ParseFrom(path string, r io.Reader, start Progress) (Result, Progress, error) {
 	p := model.Parsed{Session: model.Session{NativeID: stem(path), Kind: piKind(path)}}
+	skipped := 0
 	next, err := eachLineAt(r, start, func(seq int, off int64, line []byte) {
 		var e piEntry
-		if json.Unmarshal(line, &e) != nil {
+		if !decodeLine(line, &e, &skipped) {
 			return
 		}
 		ts := NormTS(e.Timestamp)
@@ -105,7 +106,7 @@ func (Pi) ParseFrom(path string, r io.Reader, start Progress) ([]model.Parsed, P
 		}
 		p.Events = append(p.Events, ev)
 	})
-	return []model.Parsed{p}, next, err
+	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, next, err
 }
 
 func piMessage(s *model.Session, ev *model.Event, e piEntry) bool {

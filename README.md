@@ -24,10 +24,11 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt sync [--remote NAME] [--dry-run] [--verbose] [--json]` | Rsync transcripts from `[[remote]]` hosts into the local mirror, then index. |
 | `silt sessions [filters] [-n N]` | List sessions newest first, with title, first prompt, project, and event count. |
 | `silt search QUERY [filters] [--role R] [--fts]` | bm25-ranked FTS5 search with snippets. Words are stemmed and stopwords dropped. If not every term matches, it falls back to matching any term. `--fts` passes raw FTS5 syntax (`NEAR`, `OR`, `"phrase"`, `prefix*`). |
+| `silt grep PATTERN [filters] [--role R] [-n N]` | Regular-expression search over event text with the same filters and snippet output as search. Go RE2 syntax (no backreferences or lookaround); useful for error strings, file paths, and identifiers that stem poorly. Runs with a 20-second timeout. |
 | `silt read SESSION [--around SEQ] [-C N] [--from/--to SEQ] [--raw]` | Read a window of a session in order. `--raw` adds the verbatim transcript JSON. |
 | `silt sql "SELECT …"` | Read-only SQL. See `silt schema`. |
 | `silt stats` | Sessions and events per host and source. |
-| `silt mcp [--refresh]` | MCP server on stdio with `silt_sessions`, `silt_search`, `silt_read`, and `silt_sql`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
+| `silt mcp [--refresh]` | MCP server on stdio with `silt_sessions`, `silt_search`, `silt_grep`, `silt_read`, and `silt_sql`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
 
 **Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.
@@ -52,7 +53,7 @@ The MCP server's instructions tell the agent to search before asking you to repe
 
 With no config file, silt indexes whichever of these exist: `~/.pi/agent/sessions`, `~/.pi/agent/side-sessions`, Pi subagent runs under `~/.pi/scratch/subagents`, `~/.claude/projects`, and `~/.codex/sessions`. Run `silt config init` to write `~/.config/silt/config.toml` (override with `SILT_CONFIG`), then edit it. The config usually names your own machines and paths, so keep it out of public repositories.
 
-Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recursively. Optional settings are `include` and `exclude` globs; the default include is `*.jsonl`.
+Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recursively. Optional settings are `include` and `exclude` globs, matched against the path relative to `root`; the default include is `*.jsonl`. A pattern without a slash matches the file name at any depth (`*.jsonl`), a pattern with a slash is anchored at the root (`logs/*.jsonl`), and `**` matches any number of directories (`**/private/**`). Excludes win over includes.
 
 | Adapter | Reads |
 | --- | --- |
@@ -62,7 +63,7 @@ Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recu
 | `generic-jsonl` | Any JSONL. `fields = { session = "sid", ts = "time", role = "msg.role", text = "msg.content", tool = "tool", cwd = "cwd", title = "title" }`, where values are dotted paths. Unmapped fields use those default names. Text may be a string or a list of `{type: text}` blocks. |
 | `command` | Runs `command = [...]` and reads NDJSON from stdout in the `generic-jsonl` default shape. Use it for anything that isn't a file: databases, APIs, shell history. Re-indexed when the output changes. |
 
-`SILT_EXCLUDE` (comma-separated path substrings or globs) adds exclusions to every source, which is useful for building a separate index with `SILT_INDEX` that omits particular sessions, as an eval does to hide its answer key.
+`SILT_EXCLUDE` (comma-separated globs, with the same semantics as `exclude`) adds exclusions to every source, which is useful for building a separate index with `SILT_INDEX` that omits particular sessions, as an eval does to hide its answer key.
 
 Built-in redaction masks common token formats (API keys, GitHub, GitLab, and Slack tokens, AWS keys, bearer tokens, private keys, `password=…`) before text reaches the index. Add your own patterns with `redact = ['regex', …]`. The raw transcripts are not modified. `silt read --raw` shows the raw line, so treat the index and its output as private.
 
