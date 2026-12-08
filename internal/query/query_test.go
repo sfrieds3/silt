@@ -127,6 +127,42 @@ func TestIndexSearchReadSQL(t *testing.T) {
 	}
 }
 
+// One native id shared by several files (rotated logs, a generic-jsonl session split across
+// files) must not make the files overwrite each other's events.
+func TestMultiFileSessionKeepsEveryFile(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "logs")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a.jsonl", line(`{"session":"shared","role":"user","text":"alpha from a"}`)+line(`{"session":"shared","role":"assistant","text":"second from a"}`))
+	write("b.jsonl", line(`{"session":"shared","role":"user","text":"beta from b"}`))
+	c := &config.Config{Host: "box", Index: filepath.Join(root, "index.db"),
+		Sources: []config.Source{{Name: "demo", Adapter: "generic-jsonl", Root: src, Include: []string{"*.jsonl"}}}}
+	if st := index(t, c); st.Sessions != 2 || st.Events != 3 {
+		t.Fatalf("first index: %+v", st)
+	}
+	// b grows, so only b is re-indexed; everything from a must survive.
+	write("b.jsonl", line(`{"session":"shared","role":"user","text":"beta from b"}`)+line(`{"session":"shared","role":"assistant","text":"more from b"}`))
+	if st := index(t, c); st.Changed != 1 {
+		t.Fatalf("expected only b to be re-indexed: %+v", st)
+	}
+	q := ro(t, c)
+	res, err := q.SQL(context.Background(), "SELECT count(*) FROM events", 10)
+	if err != nil || res.Rows[0][0].(int64) != 4 {
+		t.Fatalf("events lost after re-index: %v %+v", err, res)
+	}
+	if h, _ := q.Search(context.Background(), "alpha", query.SearchOpts{}); len(h) != 1 {
+		t.Fatalf("event from the untouched file is gone: %+v", h)
+	}
+}
+
 func TestParseTime(t *testing.T) {
 	for _, s := range []string{"7d", "12h", "2026-01-31", "2026-01-31T10:00:00Z"} {
 		if _, err := query.ParseTime(s); err != nil {

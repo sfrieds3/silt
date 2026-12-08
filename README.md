@@ -99,7 +99,7 @@ name = "box"
 
 An explicit root that doesn't exist on the remote is an error, not a skip. `silt config show` lists every remote source and marks the defaults.
 
-`silt sync` runs `rsync -a` into `~/.local/share/silt/mirror/<remote>/<source>/`, then indexes. It prints one line per source (status, new transcripts and bytes, elapsed time) and one index line per host; `--verbose` adds the rsync command and raw output, and `--json` emits the same summary for scripts or launchd. ssh runs in `BatchMode`, so it needs key auth; set `SILT_SSH` to use a different ssh command for both the check and rsync. It never deletes anything from the mirror, so history pruned on the remote survives locally. Session ids are `host/source/native_id`, so machines never collide. The mirror is plain files, so `rg` works on it too. Run it from cron or launchd for continuous sync. The remote only needs rsync and ssh, not silt.
+`silt sync` runs `rsync -a` into `~/.local/share/silt/mirror/<remote>/<source>/`, then indexes. It prints one line per source (status, new transcripts and bytes, elapsed time) and one index line per host; `--verbose` adds the rsync command and raw output, and `--json` emits the same summary for scripts or launchd. ssh runs in `BatchMode`, so it needs key auth; set `SILT_SSH` to use a different ssh command for both the check and rsync. It never deletes anything from the mirror, so history pruned on the remote survives locally. Session ids are `host/source/native_id` (file-qualified when one id spans several files), so machines never collide. The mirror is plain files, so `rg` works on it too. Run it from cron or launchd for continuous sync. The remote only needs rsync and ssh, not silt.
 
 ## Design
 
