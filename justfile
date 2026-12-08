@@ -14,6 +14,10 @@ install: build
 test:
     go test ./...
 
+# Run the synthetic-index benchmarks (SILT_BENCH_EVENTS=n to scale the corpus).
+bench:
+    scripts/bench.sh
+
 # Format check, vet, tests, and the CLI/MCP smoke test (what CI runs).
 check:
     test -z "$(gofmt -l .)" || (gofmt -l . && false)
