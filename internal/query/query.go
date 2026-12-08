@@ -6,8 +6,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -286,7 +288,7 @@ type Hit struct {
 	Snippet string `json:"snippet"`
 	Title   string `json:"title,omitempty"`
 	Project string `json:"project,omitempty"`
-	// Score is the bm25 rank for Search; Grep leaves it zero.
+	// Score is the final relevance score for Search; Grep leaves it zero.
 	Score float64 `json:"score,omitempty"`
 	// Context inlines nearby events when Search or Grep is called with Context > 0.
 	Context []ContextEvent `json:"context,omitempty"`
@@ -312,8 +314,8 @@ type SearchOpts struct {
 	Raw     bool   `json:"raw_fts,omitempty" jsonschema:"treat query as raw FTS5 syntax (AND/OR/NOT, NEAR, \"phrases\", prefix*); default quotes each word"`
 }
 
-// Search runs FTS5 over event text, ranked by bm25 (best match first). Recency does
-// not affect the order; it is a plain score sort.
+// Search runs FTS5 over event text, then reranks the bm25 candidates with role,
+// tool, recency, and session-diversity signals.
 func (q Q) Search(ctx context.Context, text string, o SearchOpts) ([]Hit, error) {
 	hits, err := q.searchText(ctx, text, o)
 	if err != nil {
@@ -348,12 +350,16 @@ func (q Q) search(ctx context.Context, match string, o SearchOpts) ([]Hit, error
 		where += andOrWhere(where) + "e.tool = ?"
 		args = append(args, o.Tool)
 	}
-	sqlq := `SELECT e.session_id, e.seq, coalesce(e.ts,''), e.kind, coalesce(e.role,''), coalesce(e.tool,''),
+	limit := clamp(o.Limit, 20, 200)
+	// Reranking needs more than the requested page: a boosted hit may start just
+	// outside the bm25 top N.
+	candidates := clamp(limit*20, 200, 2000)
+	sqlq := `SELECT e.session_id, e.seq, coalesce(e.ts, s.ended_at, s.started_at, ''), e.kind, coalesce(e.role,''), coalesce(e.tool,''),
 		snippet(events_fts, 0, '«', '»', ' … ', 24), coalesce(s.title,''), coalesce(s.project,''), bm25(events_fts) AS score
 		FROM events_fts JOIN events e ON e.rowid = events_fts.rowid JOIN sessions s ON s.id = e.session_id
 		WHERE events_fts MATCH ?` + strings.Replace(where, " WHERE ", " AND ", 1) + ` ORDER BY score LIMIT ?`
 	args = append([]any{match}, args...)
-	args = append(args, clamp(o.Limit, 20, 200))
+	args = append(args, candidates)
 	rows, err := q.DB.QueryContext(ctx, sqlq, args...)
 	if err != nil {
 		return nil, ftsError(err)
@@ -368,7 +374,99 @@ func (q Q) search(ctx context.Context, match string, o SearchOpts) ([]Hit, error
 		h.Snippet = strings.Join(strings.Fields(h.Snippet), " ")
 		out = append(out, h)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return rankHits(out, limit, store.Now().UTC()), nil
+}
+
+// Ranking weights are in bm25 score units, where a more negative bm25 is more
+// relevant, so relevance is -bm25 and a positive boost improves the rank.
+const (
+	roleUserBoost        = 0.8
+	roleAssistantBoost   = 0.2
+	roleToolPenalty      = -0.3
+	editToolBoost        = 0.6
+	toolCallBoost        = 0.15
+	recencyMaxBoost      = 0.5
+	recencyHalfLife      = 45.0 // days
+	sessionRepeatPenalty = 0.25
+)
+
+// rankHits turns bm25 candidates into the final page. Boosts favor prompts and
+// edits over repeated tool output, nudge newer events up, and mildly penalize
+// several hits from one session so a single chatty session cannot fill the page.
+func rankHits(hits []Hit, limit int, now time.Time) []Hit {
+	for i := range hits {
+		h := &hits[i]
+		score := -h.Score + roleBoost(h.Role) + toolBoost(h.Kind, h.Tool) + recencyBoost(h.TS, now)
+		h.Score = score
+	}
+	sortHits(hits)
+	counts := map[string]int{}
+	for i := range hits {
+		counts[hits[i].Session]++
+		if n := counts[hits[i].Session]; n > 1 {
+			hits[i].Score -= sessionRepeatPenalty * float64(n-1)
+		}
+	}
+	sortHits(hits)
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits
+}
+
+func roleBoost(role string) float64 {
+	switch role {
+	case "user":
+		return roleUserBoost
+	case "assistant":
+		return roleAssistantBoost
+	case "tool":
+		return roleToolPenalty
+	default:
+		return 0
+	}
+}
+
+func toolBoost(kind, tool string) float64 {
+	if kind != "tool_call" {
+		return 0
+	}
+	switch tool {
+	case "edit", "write", "multi_edit", "Edit", "Write", "MultiEdit":
+		return editToolBoost
+	}
+	return toolCallBoost
+}
+
+func recencyBoost(ts string, now time.Time) float64 {
+	t, err := time.Parse(time.RFC3339, ts)
+	if err != nil {
+		return 0
+	}
+	days := now.Sub(t).Hours() / 24
+	if days < 0 {
+		days = 0
+	}
+	return recencyMaxBoost * math.Exp(-days/recencyHalfLife)
+}
+
+func sortHits(hits []Hit) {
+	sort.SliceStable(hits, func(i, j int) bool {
+		a, b := hits[i], hits[j]
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		if a.TS != b.TS {
+			return a.TS > b.TS
+		}
+		if a.Session != b.Session {
+			return a.Session < b.Session
+		}
+		return a.Seq < b.Seq
+	})
 }
 
 // GrepOpts tunes regex search.
