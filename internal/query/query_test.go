@@ -301,6 +301,43 @@ func TestSearchRanksByBM25Score(t *testing.T) {
 	}
 }
 
+func TestSearchContext(t *testing.T) {
+	ctx := context.Background()
+	c, _, _ := setup(t)
+	index(t, c)
+	q := ro(t, c)
+
+	hits, err := q.Search(ctx, "parser panic", query.SearchOpts{Context: 1})
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("search %v %+v", err, hits)
+	}
+	h := hits[0]
+	if len(h.Context) == 0 || len(h.Context) > 3 {
+		t.Fatalf("context size: %+v", h.Context)
+	}
+	marked := false
+	for _, e := range h.Context {
+		if e.Seq == h.Seq {
+			marked = e.Hit
+		} else if e.Hit {
+			t.Fatalf("non-hit event marked: %+v", e)
+		}
+	}
+	if !marked {
+		t.Fatalf("hit seq %d missing or unmarked: %+v", h.Seq, h.Context)
+	}
+	// The option is opt-in: plain search keeps its old shape.
+	plain, _ := q.Search(ctx, "parser panic", query.SearchOpts{})
+	if len(plain) == 0 || plain[0].Context != nil {
+		t.Fatalf("context should be omitted by default: %+v", plain)
+	}
+	// Grep shares the option.
+	gh, err := q.Grep(ctx, "parser", query.GrepOpts{Context: 2})
+	if err != nil || len(gh) == 0 || len(gh[0].Context) == 0 {
+		t.Fatalf("grep context %v %+v", err, gh)
+	}
+}
+
 func TestParseTime(t *testing.T) {
 	for _, s := range []string{"7d", "12h", "2026-01-31", "2026-01-31T10:00:00Z"} {
 		if _, err := query.ParseTime(s); err != nil {

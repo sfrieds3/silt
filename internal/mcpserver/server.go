@@ -15,7 +15,7 @@ var Version = "dev"
 
 const instructions = `silt indexes past coding-agent sessions (Pi, Claude Code, Codex, and others, across machines).
 Search it before asking the user to repeat context, when they refer to earlier work, or when you need
-a past decision, command, error, or fix. Typical loop: silt_search → silt_sql to read the window around a hit → refine.
+a past decision, command, error, or fix. Typical loop: silt_search (set context to inline events around a hit) → silt_sql to read a window → refine.
 Use silt_grep for regex patterns, and silt_sql to browse sessions, read a session window, or count and join;
 the silt_sql description includes recipes for the queries that used to be separate tools.`
 
@@ -46,7 +46,7 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 
 	mcp.AddTool(s, &mcp.Tool{Name: "silt_search", Annotations: ro,
-		Description: "Full-text search (SQLite FTS5, bm25-ranked, stemmed) over every message, tool call, and tool result in past sessions. Filter by project, host, source, kind, tool, model, branch, cwd, dates, or session. Returns snippets with session id and seq; read the window with silt_sql (see its recipes)."},
+		Description: "Full-text search (SQLite FTS5, bm25-ranked, stemmed) over every message, tool call, and tool result in past sessions. Filter by project, host, source, kind, tool, model, branch, cwd, dates, or session. Returns snippets with session id and seq; set context to inline events around each hit, then read a wider window with silt_sql (see its recipes)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a searchArgs) (*mcp.CallToolResult, any, error) {
 			pre(ctx)
 			hits, err := q.Search(ctx, a.Query, a.SearchOpts)
@@ -54,7 +54,7 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "silt_grep", Annotations: ro,
-		Description: "Regular-expression search over every message, tool call, and tool result in past sessions, with the same filters and snippet/session output as silt_search. Use for error strings, file paths, and identifiers that stem poorly. Go RE2 syntax; 20s timeout."},
+		Description: "Regular-expression search over every message, tool call, and tool result in past sessions, with the same filters and snippet/session output as silt_search. Use for error strings, file paths, and identifiers that stem poorly. Go RE2 syntax; 20s timeout. Set context to inline events around each hit."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a grepArgs) (*mcp.CallToolResult, any, error) {
 			pre(ctx)
 			hits, err := q.Grep(ctx, a.Pattern, a.GrepOpts)
