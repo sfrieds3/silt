@@ -30,8 +30,25 @@ type Event struct {
 	Len      int   // byte length of the raw line
 }
 
-// Parsed is one session plus its events.
+// Usage is one transcript-reported model call: the model that answered and the tokens it
+// billed. CostUSD is the provider's own cost when the transcript records one; otherwise
+// the cost report estimates it from pricing rates. Key is a stable id for the call (the
+// message or response id), so repeated transcript lines for one call count once.
+type Usage struct {
+	Key        string
+	Seq        int
+	TS         string
+	Model      string
+	Input      int64
+	Output     int64
+	CacheRead  int64
+	CacheWrite int64
+	CostUSD    *float64
+}
+
+// Parsed is one session plus its events and usage records.
 type Parsed struct {
 	Session Session
 	Events  []Event
+	Usage   []Usage
 }

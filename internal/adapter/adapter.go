@@ -207,6 +207,15 @@ func stem(path string) string {
 	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 }
 
+// usageKey identifies one model call. Adapters use the transcript's message or response id
+// when it has one, so duplicated lines for the same call collapse to one usage row.
+func usageKey(id string, seq int) string {
+	if id != "" {
+		return id
+	}
+	return fmt.Sprintf("seq:%d", seq)
+}
+
 func addModel(s *model.Session, m string) {
 	if m == "" {
 		return

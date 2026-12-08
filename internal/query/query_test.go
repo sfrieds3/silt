@@ -2,13 +2,16 @@ package query_test
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sfrieds3/silt/internal/config"
 	"github.com/sfrieds3/silt/internal/ingest"
+	"github.com/sfrieds3/silt/internal/pricing"
 	"github.com/sfrieds3/silt/internal/query"
 	"github.com/sfrieds3/silt/internal/store"
 )
@@ -162,6 +165,75 @@ func TestMultiFileSessionKeepsEveryFile(t *testing.T) {
 		t.Fatalf("event from the untouched file is gone: %+v", h)
 	}
 }
+
+func TestCost(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	src := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// cost is the provider-reported total; the rest is a model call's token buckets.
+	write := func(name, id, cwd, model string, in, out, cacheRead, cacheWrite int64, cost string) {
+		t.Helper()
+		body := line(`{"type":"session","id":"`+id+`","timestamp":"2026-01-02T03:04:05.000Z","cwd":"`+cwd+`"}`) +
+			line(`{"type":"message","id":"a1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"assistant","model":"`+model+`","content":[{"type":"text","text":"answer"}],"usage":{"input":`+itoa(in)+`,"output":`+itoa(out)+`,"cacheRead":`+itoa(cacheRead)+`,"cacheWrite":`+itoa(cacheWrite)+cost+`}}}`)
+		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a.jsonl", "sess-a", "/work/demo-app", "demo-model", 1000, 100, 200, 0, `,"cost":{"total":0.05}`)
+	write("b.jsonl", "sess-b", "/work/demo-app", "other-model", 2000, 200, 0, 0, "")
+	write("c.jsonl", "sess-c", "/work/other", "demo-model", 100, 10, 0, 0, `,"cost":{"total":0.01}`)
+	c := &config.Config{Host: "box", Index: filepath.Join(root, "index.db"),
+		Pricing: []pricing.Rate{{Model: "demo-model", Input: 1000}, {Model: "other-model", Input: 1, Output: 2}},
+		Sources: []config.Source{{Name: "pi", Adapter: "pi", Root: src, Include: []string{"*.jsonl"}}}}
+	index(t, c)
+	q := ro(t, c)
+
+	rows, err := q.Cost(ctx, query.CostOpts{Rates: c.Pricing})
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("by session: %v %+v", err, rows)
+	}
+	// Recorded cost wins over the (deliberately huge) demo-model rate, so a.jsonl is 0.05.
+	if rows[0].Group != "box/pi/sess-a" || !closeTo(rows[0].CostUSD, 0.05) || rows[0].Total != 1300 || rows[0].Models != "demo-model" {
+		t.Fatalf("first session: %+v", rows[0])
+	}
+	if !closeTo(rows[1].CostUSD, 0.01) || rows[1].Group != "box/pi/sess-c" {
+		t.Fatalf("second session: %+v", rows[1])
+	}
+	if !closeTo(rows[2].CostUSD, 0.0024) {
+		t.Fatalf("estimated session: %+v", rows[2])
+	}
+
+	byProject, err := q.Cost(ctx, query.CostOpts{By: "project", Rates: c.Pricing})
+	if err != nil || len(byProject) != 2 {
+		t.Fatalf("by project: %v %+v", err, byProject)
+	}
+	if byProject[0].Group != "/work/demo-app" || !closeTo(byProject[0].CostUSD, 0.0524) || byProject[0].Sessions != 2 {
+		t.Fatalf("demo project: %+v", byProject[0])
+	}
+
+	byModel, err := q.Cost(ctx, query.CostOpts{By: "model", Rates: c.Pricing})
+	if err != nil || len(byModel) != 2 {
+		t.Fatalf("by model: %v %+v", err, byModel)
+	}
+	if byModel[0].Group != "demo-model" || !closeTo(byModel[0].CostUSD, 0.06) {
+		t.Fatalf("demo model: %+v", byModel[0])
+	}
+
+	filtered, err := q.Cost(ctx, query.CostOpts{Filter: query.Filter{Project: "/work/other"}, Rates: c.Pricing})
+	if err != nil || len(filtered) != 1 || filtered[0].Group != "box/pi/sess-c" {
+		t.Fatalf("filtered: %v %+v", err, filtered)
+	}
+	if _, err := q.Cost(ctx, query.CostOpts{By: "bogus"}); err == nil {
+		t.Fatal("bad group accepted")
+	}
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func closeTo(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 func TestGrep(t *testing.T) {
 	ctx := context.Background()

@@ -33,6 +33,15 @@ type piEntry struct {
 		Command  string          `json:"command"`
 		Output   string          `json:"output"`
 		ExitCode *int            `json:"exitCode"`
+		Usage    *struct {
+			Input      int64 `json:"input"`
+			Output     int64 `json:"output"`
+			CacheRead  int64 `json:"cacheRead"`
+			CacheWrite int64 `json:"cacheWrite"`
+			Cost       *struct {
+				Total float64 `json:"total"`
+			} `json:"cost"`
+		} `json:"usage"`
 	} `json:"message"`
 }
 
@@ -95,7 +104,7 @@ func (Pi) ParseFrom(path string, r io.Reader, start Progress) (Result, Progress,
 			ev.Kind, ev.Role = "task", "system"
 			ev.Text = strings.TrimSpace(d.Task.Kind + ": " + d.Task.Title + "\n" + d.Task.Step)
 		case "message":
-			if e.Message == nil || !piMessage(&p.Session, &ev, e) {
+			if e.Message == nil || !piMessage(&p, &ev, e) {
 				return
 			}
 		default:
@@ -109,8 +118,9 @@ func (Pi) ParseFrom(path string, r io.Reader, start Progress) (Result, Progress,
 	return Result{Parsed: []model.Parsed{p}, Skipped: skipped}, next, err
 }
 
-func piMessage(s *model.Session, ev *model.Event, e piEntry) bool {
+func piMessage(p *model.Parsed, ev *model.Event, e piEntry) bool {
 	m := e.Message
+	s := &p.Session
 	ev.Kind = "message"
 	switch m.Role {
 	case "user":
@@ -122,6 +132,15 @@ func piMessage(s *model.Session, ev *model.Event, e piEntry) bool {
 	case "assistant":
 		ev.Role = "assistant"
 		addModel(s, m.Model)
+		if m.Usage != nil {
+			u := model.Usage{Key: usageKey(e.ID, ev.Seq), Seq: ev.Seq, TS: ev.TS, Model: m.Model,
+				Input: m.Usage.Input, Output: m.Usage.Output, CacheRead: m.Usage.CacheRead, CacheWrite: m.Usage.CacheWrite}
+			if m.Usage.Cost != nil {
+				cost := m.Usage.Cost.Total
+				u.CostUSD = &cost
+			}
+			p.Usage = append(p.Usage, u)
+		}
 		var blocks []map[string]any
 		_ = json.Unmarshal(m.Content, &blocks)
 		var parts, tools []string

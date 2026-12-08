@@ -11,6 +11,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/sfrieds3/silt/internal/adapter"
+	"github.com/sfrieds3/silt/internal/pricing"
 )
 
 // Source is one place transcripts come from.
@@ -42,13 +43,14 @@ type Remote struct {
 
 // Config is the whole file.
 type Config struct {
-	Index    string   `toml:"index"`    // index db path
-	Mirror   string   `toml:"mirror"`   // where remote transcripts are mirrored
-	Host     string   `toml:"host"`     // label for this machine; default short hostname
-	Redact   []string `toml:"redact"`   // extra regexes to redact at ingest
-	Defaults *bool    `toml:"defaults"` // index built-in local sources when no [[source]] is set (default true)
-	Sources  []Source `toml:"source"`
-	Remotes  []Remote `toml:"remote"`
+	Index    string         `toml:"index"`    // index db path
+	Mirror   string         `toml:"mirror"`   // where remote transcripts are mirrored
+	Host     string         `toml:"host"`     // label for this machine; default short hostname
+	Redact   []string       `toml:"redact"`   // extra regexes to redact at ingest
+	Pricing  []pricing.Rate `toml:"price"`    // USD per million tokens, overriding built-in estimates
+	Defaults *bool          `toml:"defaults"` // index built-in local sources when no [[source]] is set (default true)
+	Sources  []Source       `toml:"source"`
+	Remotes  []Remote       `toml:"remote"`
 
 	path     string
 	explicit bool
@@ -149,6 +151,14 @@ func (c *Config) finish() error {
 	for _, r := range c.Redact {
 		if _, err := regexp.Compile(r); err != nil {
 			return fmt.Errorf("redact %q: %w", r, err)
+		}
+	}
+	for _, p := range c.Pricing {
+		if strings.TrimSpace(p.Model) == "" {
+			return fmt.Errorf("price: model is required")
+		}
+		if p.Input < 0 || p.Output < 0 || p.CacheRead < 0 || p.CacheWrite < 0 {
+			return fmt.Errorf("price %s: rates must be >= 0", p.Model)
 		}
 	}
 	// SILT_EXCLUDE (comma-separated globs) is appended to every source's
@@ -300,6 +310,16 @@ const Example = `# silt indexes the local sources below plus any [[remote]] host
 # mirror = "~/.local/share/silt/mirror"   # rsync target for [[remote]] transcripts
 # host = "laptop"                         # label for this machine (default: short hostname)
 # redact = ['(?i)internal-token-[a-z0-9]+'] # extra secret patterns, on top of built-ins
+
+# Optional price overrides for the cost report, in USD per million tokens. Model is a prefix,
+# so "claude-sonnet" covers every sonnet variant. Unlisted models still count tokens but
+# contribute no estimated spend.
+# [[price]]
+# model = "demo-model"
+# input = 3.0
+# output = 15.0
+# cache_read = 0.3
+# cache_write = 3.75
 
 [[source]]
 name = "pi"
