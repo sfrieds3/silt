@@ -696,7 +696,14 @@ const Schema = `Tables (SQLite, read-only):
          tool, text 'flattened, truncated, secrets redacted')
   events_fts(text, tool) FTS5, porter stemming; join events_fts.rowid = events.rowid;
          use: WHERE events_fts MATCH 'term*' ; rank with bm25(events_fts); snippet(events_fts,0,'«','»','…',24)
+Views (read-only, pre-joined to session metadata):
+  v_user_messages / v_assistant_messages(session_id, seq, ts, text, project, branch, kind, title, cwd, ended_at)
+  v_tool_calls(session_id, seq, ts, tool, call, project, branch, kind, title, cwd, ended_at)
+  v_tool_results(session_id, seq, ts, tool, result, project, branch, kind, title, cwd, ended_at)
+  v_edits(session_id, seq, ts, tool, edit, project, branch, kind, title, cwd, ended_at)
+  v_files(id, host, source, path, size, mtime, indexed_at, sessions, events)
 Tips: tool calls show as "→ toolname: args" in text; edits are tool IN ('edit','write','Edit','Write','multi_edit').
+      Prefer the v_* views over re-joining events to sessions by hand.
 Recipes (silt_sql replaces the old silt_sessions and silt_read MCP tools):
   -- browse sessions newest first; drop filters you do not need
   SELECT id, project, branch, title, started_at, ended_at, n_events FROM sessions

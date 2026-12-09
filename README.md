@@ -38,6 +38,8 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 
 **Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--tool`, `--model`, `--branch`, `--cwd`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.
 
+**SQL views:** `silt schema` also lists read-only views that pre-join events to session metadata: `v_user_messages`, `v_assistant_messages`, `v_tool_calls`, `v_tool_results`, `v_edits`, and `v_files`. Instead of repeating the same joins, query them directly, e.g. `silt sql "SELECT session_id, title FROM v_edits WHERE project = '/path/to/repo' ORDER BY ended_at DESC"`.
+
 ## Using it from agents
 
 **Claude Code:** `claude mcp add silt -- silt mcp --refresh`
