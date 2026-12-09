@@ -18,6 +18,10 @@ test:
 bench:
     scripts/bench.sh
 
+# Run the test suite with a coverage profile and print the total.
+coverage:
+    scripts/coverage.sh
+
 # Format check, vet, tests, and the CLI/MCP smoke test (what CI runs).
 check:
     test -z "$(gofmt -l .)" || (gofmt -l . && false)
