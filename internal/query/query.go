@@ -110,11 +110,8 @@ func (q Q) Search(ctx context.Context, text string, o SearchOpts) ([]Hit, error)
 	if len(terms) == 0 {
 		return nil, fmt.Errorf("empty query")
 	}
-	hits, err := q.search(ctx, strings.Join(terms, " "), o)
-	if err != nil || len(hits) > 0 || len(terms) == 1 {
-		return hits, err
-	}
-	// Nothing matched every term: fall back to any term; bm25 still favors rows matching more.
+	// One OR pass is enough: bm25 already ranks rows matching more terms higher, so a
+	// strict AND pass would only add a second scan on every miss.
 	return q.search(ctx, strings.Join(terms, " OR "), o)
 }
 

@@ -84,9 +84,9 @@ func TestIndexSearchReadSQL(t *testing.T) {
 	if h, _ := q.Search(ctx, "guarding", query.SearchOpts{}); len(h) == 0 {
 		t.Fatal("stemmed search found nothing")
 	}
-	// fallback to OR when not every term matches
+	// a term that matches nothing does not suppress hits for the other terms
 	if h, _ := q.Search(ctx, "parser zzzunknown", query.SearchOpts{}); len(h) == 0 {
-		t.Fatal("OR fallback found nothing")
+		t.Fatal("OR search found nothing")
 	}
 	// worktrees fold into the repo project
 	rows, _ := q.Sessions(ctx, query.Filter{Project: "/work/demo-app"}, 10)
@@ -422,5 +422,29 @@ func TestResumeCommand(t *testing.T) {
 		if got := query.ResumeCommand(tc.agent, tc.id); got != tc.want {
 			t.Errorf("ResumeCommand(%q, %q) = %q, want %q", tc.agent, tc.id, got, tc.want)
 		}
+	}
+}
+
+// A single OR pass must still rank a row matching every term above rows that match
+// only one of them, which is the property the old strict-first pass provided.
+func TestSearchORRanksAllTermMatchesFirst(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeSession(t, src, "both.jsonl", "sess-both", "/work/demo", "alpha beta", "alpha beta again")
+	writeSession(t, src, "alpha.jsonl", "sess-alpha", "/work/demo", "alpha alpha alpha", "alpha alpha alpha alpha")
+	c := &config.Config{Host: "box", Index: filepath.Join(root, "index.db"),
+		Sources: []config.Source{{Name: "pi", Adapter: "pi", Root: src, Include: []string{"*.jsonl"}}}}
+	index(t, c)
+	q := ro(t, c)
+
+	hits, err := q.Search(context.Background(), "alpha beta", query.SearchOpts{})
+	if err != nil || len(hits) < 2 {
+		t.Fatalf("search %v %+v", err, hits)
+	}
+	if hits[0].Session != "box/pi/sess-both" {
+		t.Fatalf("row matching both terms did not rank first: %+v", hits)
 	}
 }
