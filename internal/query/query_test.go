@@ -379,6 +379,74 @@ func TestExportMarkdown(t *testing.T) {
 	}
 }
 
+func TestTree(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	src := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(filepath.Join(src, "subagents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, id, parent string) {
+		t.Helper()
+		body := line(`{"type":"session","id":"`+id+`","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app","parentSession":"`+parent+`"}`) +
+			line(`{"type":"message","id":"m1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":[{"type":"text","text":"task `+id+`"}]}}`)
+		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("root.jsonl", "root-1", "")
+	write("subagents/a.jsonl", "sub-1", "root-1")
+	write("subagents/b.jsonl", "sub-2", "sub-1")
+	write("other.jsonl", "other-1", "")
+	write("subagents/orphan.jsonl", "orphan-1", "ghost-1")
+	c := &config.Config{Host: "box", Index: filepath.Join(root, "index.db"),
+		Sources: []config.Source{{Name: "pi", Adapter: "pi", Root: src, Include: []string{"*.jsonl"}}}}
+	if st := index(t, c); st.Sessions != 5 {
+		t.Fatalf("index: %+v", st)
+	}
+	q := ro(t, c)
+	var find func(n *query.TreeNode, id string) *query.TreeNode
+	find = func(n *query.TreeNode, id string) *query.TreeNode {
+		if n.ID == id {
+			return n
+		}
+		for _, c := range n.Children {
+			if f := find(c, id); f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	tree, err := q.Tree(ctx, "root-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree.ID != "box/pi/root-1" || !tree.Current || len(tree.Children) != 1 ||
+		tree.Children[0].ID != "box/pi/sub-1" || tree.Children[0].Children[0].ID != "box/pi/sub-2" {
+		t.Fatalf("tree: %+v", tree)
+	}
+	// Requesting a child shows the same root with that child marked current.
+	tree, err = q.Tree(ctx, "sub-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := find(tree, "box/pi/sub-1")
+	if tree.ID != "box/pi/root-1" || tree.Current || sub == nil || !sub.Current {
+		t.Fatalf("child tree: %+v", tree)
+	}
+	// A referenced parent that was not indexed is shown as a missing node.
+	tree, err = q.Tree(ctx, "orphan-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree.ID != "box/pi/ghost-1" || !tree.Missing || len(tree.Children) != 1 || !tree.Children[0].Current {
+		t.Fatalf("orphan tree: %+v", tree)
+	}
+	if _, err := q.Tree(ctx, "nope"); err == nil {
+		t.Fatal("unknown session should error")
+	}
+}
+
 func TestParseTime(t *testing.T) {
 	for _, s := range []string{"7d", "12h", "2026-01-31", "2026-01-31T10:00:00Z"} {
 		if _, err := query.ParseTime(s); err != nil {
