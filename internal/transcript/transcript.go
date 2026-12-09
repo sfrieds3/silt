@@ -1,4 +1,6 @@
-package ingest
+// Package transcript reads coding-agent transcript files, transparently
+// decompressing gzip and zstd, and returns verbatim lines by byte offset.
+package transcript
 
 import (
 	"compress/gzip"
@@ -46,10 +48,10 @@ func compressionOf(path string, f *os.File) (compression, error) {
 	return uncompressed, nil
 }
 
-// openTranscript opens path for reading, transparently decompressing gzip and zstd.
+// Open opens path for reading, transparently decompressing gzip and zstd.
 // The bool reports whether the file was compressed: adapters then see the decompressed
 // stream, so event offsets and lengths refer to that stream rather than the file bytes.
-func openTranscript(path string) (io.ReadCloser, bool, error) {
+func Open(path string) (io.ReadCloser, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, false, err
@@ -93,4 +95,34 @@ func (j *joinedReadCloser) Close() error {
 		}
 	}
 	return first
+}
+
+// ReadRaw returns the verbatim transcript line for an event. Offsets are into the
+// decompressed stream for compressed transcripts, so those are read sequentially.
+func ReadRaw(path string, off int64, n int) (string, error) {
+	f, compressed, err := Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	if !compressed {
+		if _, err := f.(io.ReaderAt).ReadAt(buf, off); err != nil && err != io.EOF {
+			return "", err
+		}
+		return string(buf), nil
+	}
+	if off > 0 {
+		if _, err := io.CopyN(io.Discard, f, off); err != nil {
+			if err == io.EOF {
+				return "", nil
+			}
+			return "", err
+		}
+	}
+	read, err := io.ReadFull(f, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", err
+	}
+	return string(buf[:read]), nil
 }

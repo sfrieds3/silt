@@ -154,6 +154,25 @@ func TestIndexSearchReadSQL(t *testing.T) {
 	if err != nil || res.Rows[0][0].(int64) != 6 {
 		t.Fatalf("sql %v %+v", err, res)
 	}
+	// raw(file, off, len) restores the verbatim transcript line the old silt_read
+	// raw=true returned, without adding another MCP tool.
+	res, err = q.SQL(ctx, `SELECT raw(s.file, e.off, e.len) FROM events e JOIN sessions s ON s.id = e.session_id
+		WHERE e.session_id = 'box/pi/sess-a' AND e.seq = 1`, 10)
+	if err != nil || len(res.Rows) != 1 {
+		t.Fatalf("raw sql %v %+v", err, res)
+	}
+	if raw := res.Rows[0][0].(string); !strings.HasPrefix(raw, `{"type":"message"`) {
+		t.Fatalf("raw = %q, want the verbatim transcript line", raw)
+	}
+	if res, err = q.SQL(ctx, "SELECT raw(NULL, 0, 1)", 10); err != nil || res.Rows[0][0] != nil {
+		t.Fatalf("raw(NULL) = %v %+v, want NULL", err, res)
+	}
+	if _, err := q.SQL(ctx, "SELECT raw('/does/not/exist', 0, 1)", 10); err == nil {
+		t.Fatal("raw() on a missing file should fail")
+	}
+	if _, err := q.SQL(ctx, "SELECT raw('x', 0, 1048577)", 10); err == nil {
+		t.Fatal("raw() should enforce the size cap")
+	}
 	if _, err := q.SQL(ctx, "DELETE FROM events", 10); err == nil {
 		t.Fatal("delete allowed")
 	}

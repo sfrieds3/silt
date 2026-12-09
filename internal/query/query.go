@@ -16,6 +16,7 @@ import (
 
 	"github.com/sfrieds3/silt/internal/ingest"
 	"github.com/sfrieds3/silt/internal/store"
+	"github.com/sfrieds3/silt/internal/transcript"
 )
 
 // Q runs queries against an index.
@@ -686,7 +687,7 @@ func (q Q) Read(ctx context.Context, session string, o ReadOpts) (string, error)
 		}
 		chunk := fmt.Sprintf("\n── #%d %s [%s] %s\n%s\n", seq, shortTS(ts), kind, label, text)
 		if o.Raw {
-			if raw, err := ingest.ReadRaw(file, off, ln); err == nil {
+			if raw, err := transcript.ReadRaw(file, off, ln); err == nil {
 				chunk += "raw: " + short(raw, 8000) + "\n"
 			}
 		}
@@ -910,7 +911,9 @@ func (q Q) SQL(ctx context.Context, stmt string, limit int) (*SQLResult, error) 
 	for _, r := range rows {
 		for i, v := range r {
 			if s, ok := v.(string); ok {
-				r[i] = short(s, 2000)
+				// Keep one row from dominating the response, but leave room for a
+				// full raw() transcript line (the old read --raw cap was 8000).
+				r[i] = short(s, 8000)
 			}
 		}
 	}
@@ -945,7 +948,10 @@ Recipes (silt_sql replaces the old silt_sessions and silt_read MCP tools):
   -- page a session by seq (seqs skip non-indexed lines); cap long rows with substr
   SELECT seq, ts, kind, coalesce(role,'') AS role, coalesce(tool,'') AS tool, substr(text,1,4000) AS text
   FROM events WHERE session_id = 'host/source/native_id' AND seq BETWEEN 100 AND 140 ORDER BY seq;
-  -- raw transcript JSON is not indexed: use file, off, len with the file on disk (or 'silt read --raw')`
+  -- raw transcript JSON is not indexed: read it verbatim with raw(file, off, len)
+  SELECT e.seq, raw(s.file, e.off, e.len) AS raw
+  FROM events e JOIN sessions s ON s.id = e.session_id
+  WHERE e.session_id = 'host/source/native_id' AND e.seq BETWEEN 100 AND 110 ORDER BY e.seq;`
 
 // PruneOpts selects sessions to drop from the index. OlderThan is required and accepts
 // the same formats as Filter.Since (7d, 2w, 2026-01-31, RFC3339). A session is old when its
