@@ -18,7 +18,7 @@ const instructions = `silt indexes past coding-agent sessions (Pi, Claude Code, 
 Search it before asking the user to repeat context, when they refer to earlier work, or when you need
 a past decision, command, error, or fix. Typical loop: silt_search (set context to inline events around a hit) → silt_sql to read a window → refine.
 Use silt_grep for regex patterns, and silt_sql to browse sessions, read a session window, or count and join;
-the silt_sql description includes recipes for the queries that used to be separate tools.
+the silt_sql description includes recipes for the queries that used to be separate tools. silt_tree shows how a run decomposed into subagents.
 silt_stats shows what is indexed per host and source. The prompts "search-read-refine" and
 "session-recap" spell the loop out; the resources silt://sessions (recent sessions) and
 silt://sessions/{session} (one transcript) are there for clients that prefer resources over tools.`
@@ -37,6 +37,15 @@ type searchArgs struct {
 type grepArgs struct {
 	Pattern string `json:"pattern" jsonschema:"Go regular expression (RE2: no backreferences or lookaround)"`
 	query.GrepOpts
+}
+
+type readArgs struct {
+	Session string `json:"session" jsonschema:"session id from search/sessions (or unique native-id prefix)"`
+	query.ReadOpts
+}
+
+type treeArgs struct {
+	Session string `json:"session" jsonschema:"session id from search/sessions (or unique native-id prefix)"`
 }
 
 type sqlArgs struct {
@@ -71,6 +80,13 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 			pre(ctx)
 			hits, err := q.Grep(ctx, a.Pattern, a.GrepOpts)
 			return result(hits, err)
+		})
+	mcp.AddTool(s, &mcp.Tool{Name: "silt_tree", Annotations: ro,
+		Description: "Show a session's parent and its subagent/side children as a tree, before reading any transcript. Pass a session id (or unique prefix); the requested session is marked current."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a treeArgs) (*mcp.CallToolResult, any, error) {
+			pre(ctx)
+			root, err := q.Tree(ctx, a.Session)
+			return result(root, err)
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "silt_sql", Annotations: ro,

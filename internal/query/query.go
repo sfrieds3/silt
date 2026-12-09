@@ -142,6 +142,139 @@ func (q Q) Branches(ctx context.Context, f Filter, limit int) ([]BranchRow, erro
 	return out, rows.Err()
 }
 
+// TreeNode is one session in a tree of a parent run and its subagent/side children.
+type TreeNode struct {
+	ID          string      `json:"id"`
+	Host        string      `json:"host,omitempty"`
+	Source      string      `json:"source,omitempty"`
+	Kind        string      `json:"kind,omitempty"`
+	Project     string      `json:"project,omitempty"`
+	Branch      string      `json:"branch,omitempty"`
+	Title       string      `json:"title,omitempty"`
+	FirstPrompt string      `json:"first_prompt,omitempty"`
+	StartedAt   string      `json:"started_at,omitempty"`
+	EndedAt     string      `json:"ended_at,omitempty"`
+	Events      int         `json:"events"`
+	Current     bool        `json:"current,omitempty"`
+	Missing     bool        `json:"missing,omitempty"`
+	Children    []*TreeNode `json:"children,omitempty"`
+}
+
+const nodeColumns = `id, host, source, kind, coalesce(project,''), coalesce(branch,''), coalesce(title,''),
+	coalesce(first_prompt,''), coalesce(started_at,''), coalesce(ended_at,''), n_events`
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanNode(row rowScanner) (*TreeNode, error) {
+	var n TreeNode
+	err := row.Scan(&n.ID, &n.Host, &n.Source, &n.Kind, &n.Project, &n.Branch, &n.Title,
+		&n.FirstPrompt, &n.StartedAt, &n.EndedAt, &n.Events)
+	if err != nil {
+		return nil, err
+	}
+	n.FirstPrompt = short(n.FirstPrompt, 200)
+	return &n, nil
+}
+
+func (q Q) sessionNode(ctx context.Context, id string) (*TreeNode, bool, error) {
+	n, err := scanNode(q.DB.QueryRowContext(ctx, `SELECT `+nodeColumns+` FROM sessions WHERE id=?`, id))
+	if err == sql.ErrNoRows {
+		return nil, false, nil
+	}
+	return n, err == nil, err
+}
+
+func (q Q) childNodes(ctx context.Context, parent string) ([]*TreeNode, error) {
+	rows, err := q.DB.QueryContext(ctx, `SELECT `+nodeColumns+` FROM sessions WHERE parent_id=? ORDER BY coalesce(started_at,''), id`, parent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*TreeNode
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// Tree returns the topmost parent of a session together with every descendant subagent
+// and side session, so a large run can be seen before reading any of it. The requested
+// session is marked Current. A referenced parent that is not indexed appears as Missing.
+func (q Q) Tree(ctx context.Context, session string) (*TreeNode, error) {
+	id, err := q.resolve(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	// Climb to the root, stopping on a missing parent or a cycle.
+	seen := map[string]bool{id: true}
+	top, missing := id, ""
+	for {
+		var parent sql.NullString
+		if err := q.DB.QueryRowContext(ctx, `SELECT parent_id FROM sessions WHERE id=?`, top).Scan(&parent); err != nil && err != sql.ErrNoRows {
+			return nil, err
+		}
+		if !parent.Valid || parent.String == "" || seen[parent.String] {
+			break
+		}
+		seen[parent.String] = true
+		if _, ok, err := q.sessionNode(ctx, parent.String); err != nil {
+			return nil, err
+		} else if !ok {
+			missing = parent.String
+			break
+		}
+		top = parent.String
+	}
+	root, ok, err := q.sessionNode(ctx, top)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("no session matches %q", session)
+	}
+	if missing != "" {
+		root = &TreeNode{ID: missing, Missing: true, Children: []*TreeNode{root}}
+	}
+	// Build the subtree, guarding against parent/child cycles.
+	path := map[string]bool{}
+	var build func(*TreeNode) error
+	build = func(n *TreeNode) error {
+		n.Current = n.ID == id
+		if n.Missing {
+			for _, c := range n.Children {
+				if err := build(c); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		path[n.ID] = true
+		defer delete(path, n.ID)
+		children, err := q.childNodes(ctx, n.ID)
+		if err != nil {
+			return err
+		}
+		for _, c := range children {
+			if path[c.ID] {
+				continue
+			}
+			if err := build(c); err != nil {
+				return err
+			}
+			n.Children = append(n.Children, c)
+		}
+		return nil
+	}
+	if err := build(root); err != nil {
+		return nil, err
+	}
+	return root, nil
+}
+
 // Hit is one search result.
 type Hit struct {
 	Session string `json:"session"`

@@ -37,6 +37,9 @@ Usage:
   silt branches [filters] [-n N]          summarize them per project branch
   silt search QUERY [filters] [--role R] [-n N] [--context N] [--fts]
   silt grep PATTERN [filters] [--role R] [-n N] [--context N]
+  silt tree SESSION                        show a session's parent and subagent/side children
+  silt search QUERY [filters] [--role R] [-n N] [--fts]
+  silt grep PATTERN [filters] [--role R] [-n N]
   silt read SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--raw]
   silt resume SESSION                     print the command that reopens a session
   silt export SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--format md]
@@ -97,6 +100,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return cmdProjects(ctx, rest, out)
 	case "branches":
 		return cmdBranches(ctx, rest, out)
+	case "tree":
+		return cmdTree(ctx, rest, out)
 	case "search", "s":
 		return cmdSearch(ctx, rest, out)
 	case "grep", "g":
@@ -693,6 +698,68 @@ func cmdBranches(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", r.Project, r.Branch, r.Sessions, r.Events, day(r.LastActivity))
 	}
 	return tw.Flush()
+}
+
+func cmdTree(ctx context.Context, args []string, out io.Writer) error {
+	var g globals
+	fs := newFlags("tree", &g)
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: silt tree SESSION")
+	}
+	q, done, err := openRO(g)
+	if err != nil {
+		return err
+	}
+	defer done()
+	root, err := q.Tree(ctx, pos[0])
+	if err != nil || g.json {
+		return orJSON(out, root, err)
+	}
+	printTree(out, root, "", true, true)
+	return nil
+}
+
+func printTree(out io.Writer, n *query.TreeNode, prefix string, last, root bool) {
+	branch := ""
+	if !root {
+		if last {
+			branch = "└─ "
+		} else {
+			branch = "├─ "
+		}
+	}
+	label := n.ID
+	if n.Missing {
+		label += "  (not indexed)"
+	} else {
+		title := n.Title
+		if title == "" {
+			title = n.FirstPrompt
+		}
+		label = fmt.Sprintf("%s  [%s]  %s  %d events", n.ID, n.Kind, day(n.StartedAt), n.Events)
+		if title != "" {
+			label += "  " + oneLine(title, 60)
+		}
+	}
+	if n.Current {
+		label += "  (current)"
+	}
+	fmt.Fprintf(out, "%s%s%s\n", prefix, branch, label)
+	childPrefix := prefix
+	if !root {
+		if last {
+			childPrefix += "   "
+		} else {
+			childPrefix += "│  "
+		}
+	}
+	for i, c := range n.Children {
+		printTree(out, c, childPrefix, i == len(n.Children)-1, false)
+	}
 }
 
 func cmdSearch(ctx context.Context, args []string, out io.Writer) error {

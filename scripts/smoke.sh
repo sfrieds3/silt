@@ -52,6 +52,7 @@ grep -q 'Added a length guard' <<<"$digest" || fail "export"
 grep -q 'Tool call' <<<"$digest" || fail "export tool call"
 grep -q 'panic: index out of range' <<<"$digest" || fail "export error result"
 if "$silt" export smoke-1 --format pdf 2>/dev/null; then fail "bad export format accepted"; fi
+"$silt" tree smoke-1 | grep -q 'smoke-1.*(current)' || fail "tree"
 [[ $("$silt" sql "SELECT count(*) FROM events" --json | tr -d ' \n') == *'"rows":[[4]]'* ]] || fail "sql"
 if "$silt" sql "DELETE FROM events" 2>/dev/null; then fail "sql must be read-only"; fi
 
@@ -67,6 +68,7 @@ out=$({ printf '%s\n' \
   '{"jsonrpc":"2.0","id":7,"method":"prompts/list"}'
   sleep 1; } | "$silt" mcp)
 for want in silt_sessions silt_search silt_read silt_sql silt_stats 'smoke-1' 'silt://sessions' 'silt://sessions/ci/pi/smoke-1' search-read-refine session-recap; do
+for want in silt_sessions silt_search silt_read silt_tree silt_sql 'smoke-1'; do
   grep -q "$want" <<<"$out" || fail "mcp missing $want"
 done
 
