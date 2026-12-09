@@ -38,6 +38,13 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 "$silt" index | grep -q '1 re-indexed' || fail "first index"
 "$silt" index --dry-run | grep -q '0 would be re-indexed' || fail "dry run after index"
 "$silt" index | grep -q '0 re-indexed' || fail "second index should be incremental"
+out=$("$silt" doctor) || fail "doctor on healthy index"
+for check in config lock schema events_fts files mirror; do
+  grep -q "^PASS $check:" <<<"$out" || fail "doctor missing PASS $check"
+done
+if out=$("$silt" doctor --index "$tmp/missing.db" --json 2>/dev/null); then fail "doctor must fail for a missing index"; fi
+grep -q '"status": "FAIL"' <<<"$out" || fail "doctor --json missing failure"
+[[ ! -e "$tmp/missing.db" && ! -e "$tmp/missing.db.lock" ]] || fail "doctor created an index or lock"
 "$silt" search "parser panic" --json | grep -q '"session": "ci/pi/smoke-1"' || fail "search"
 "$silt" search "parser panic" --context 1 --json | grep -q '"hit": true' || fail "search context"
 "$silt" sessions --project /work/demo-app --json | grep -q '"events": 4' || fail "sessions"
