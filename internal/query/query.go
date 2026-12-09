@@ -473,6 +473,191 @@ func (q Q) Read(ctx context.Context, session string, o ReadOpts) (string, error)
 	return b.String(), rows.Err()
 }
 
+// window resolves a seq range for Read and Export. Around centers on a seq by
+// event count, not raw seq, because seqs skip non-indexed lines.
+func (q Q) exportWindow(ctx context.Context, id string, from, to, around, contextN int) (int, int) {
+	if around > 0 {
+		c := contextN
+		if c <= 0 {
+			c = 6
+		}
+		_ = q.DB.QueryRowContext(ctx, `SELECT coalesce(min(seq), ?) FROM (SELECT seq FROM events WHERE session_id=? AND seq<=? ORDER BY seq DESC LIMIT ?)`, around, id, around, c+1).Scan(&from)
+		_ = q.DB.QueryRowContext(ctx, `SELECT coalesce(max(seq), ?) FROM (SELECT seq FROM events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?)`, around, id, around, c+1).Scan(&to)
+	}
+	if to <= 0 {
+		to = 1 << 30
+	}
+	return from, to
+}
+
+// ExportOpts selects a window and format for Export.
+type ExportOpts struct {
+	From     int    `json:"from_seq,omitempty" jsonschema:"first seq to include"`
+	To       int    `json:"to_seq,omitempty" jsonschema:"last seq to include"`
+	Around   int    `json:"around,omitempty" jsonschema:"center the window on this seq"`
+	Context  int    `json:"context,omitempty" jsonschema:"events before/after 'around' (default 6)"`
+	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"output cap (default 40000)"`
+	Format   string `json:"format,omitempty" jsonschema:"output format: md (default)"`
+}
+
+// Export renders a session window as a compact Markdown digest for handoff. It
+// keeps user/assistant messages, tool calls, error tool results, summaries, and
+// timestamps; successful tool output and harness bookkeeping (notes, tasks) are
+// dropped as noise.
+func (q Q) Export(ctx context.Context, session string, o ExportOpts) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(o.Format)) {
+	case "", "md", "markdown":
+	default:
+		return "", fmt.Errorf("unsupported format %q (use md)", o.Format)
+	}
+	id, err := q.resolve(ctx, session)
+	if err != nil {
+		return "", err
+	}
+	var title, first, project, branch, host, source, kind, started, ended string
+	var nEvents int
+	err = q.DB.QueryRowContext(ctx, `SELECT coalesce(title,''), coalesce(first_prompt,''), coalesce(project,''), coalesce(branch,''),
+		host, source, kind, coalesce(started_at,''), coalesce(ended_at,''), n_events FROM sessions WHERE id=?`, id).
+		Scan(&title, &first, &project, &branch, &host, &source, &kind, &started, &ended, &nEvents)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(title) == "" {
+		title = flat(first)
+	}
+	if strings.TrimSpace(title) == "" {
+		title = id
+	}
+	from, to := q.exportWindow(ctx, id, o.From, o.To, o.Around, o.Context)
+	rows, err := q.DB.QueryContext(ctx, `SELECT seq, coalesce(ts,''), kind, coalesce(role,''), coalesce(tool,''), text
+		FROM events WHERE session_id=? AND seq BETWEEN ? AND ? ORDER BY seq`, id, from, to)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n", flat(title))
+	meta := []string{"`" + id + "`"}
+	if source != "" {
+		meta = append(meta, source)
+	}
+	if kind != "" {
+		meta = append(meta, kind)
+	}
+	if project != "" {
+		meta = append(meta, "`"+project+"`")
+	}
+	if branch != "" {
+		meta = append(meta, "branch `"+branch+"`")
+	}
+	if started != "" {
+		ts := shortTS(started)
+		if ended != "" && shortTS(ended) != ts {
+			ts += " → " + shortTS(ended)
+		}
+		meta = append(meta, ts)
+	}
+	meta = append(meta, pluralEvents(nEvents))
+	if o.Around > 0 {
+		meta = append(meta, fmt.Sprintf("around #%d", o.Around))
+	} else {
+		switch {
+		case o.From > 0 && o.To > 0:
+			meta = append(meta, fmt.Sprintf("window #%d–#%d", o.From, o.To))
+		case o.From > 0:
+			meta = append(meta, fmt.Sprintf("from #%d", o.From))
+		case o.To > 0:
+			meta = append(meta, fmt.Sprintf("through #%d", o.To))
+		}
+	}
+	fmt.Fprintf(&b, "%s\n\n---\n\n", strings.Join(meta, " · "))
+
+	max := clamp(o.MaxBytes, 40000, 400000)
+	n, last := 0, from
+	for rows.Next() {
+		var seq int
+		var ts, evKind, role, tool, text string
+		if err := rows.Scan(&seq, &ts, &evKind, &role, &tool, &text); err != nil {
+			return "", err
+		}
+		label, body := markdownEvent(evKind, role, tool, text)
+		if body == "" {
+			continue
+		}
+		head := "**" + label + "**"
+		if ts != "" {
+			head += " · " + shortTS(ts)
+		}
+		chunk := head + "\n\n" + body + "\n\n"
+		if b.Len()+len(chunk) > max && n > 0 {
+			fmt.Fprintf(&b, "_[truncated at #%d; continue with --from %d]_\n", last, seq)
+			return b.String(), nil
+		}
+		b.WriteString(chunk)
+		n++
+		last = seq
+	}
+	if n == 0 {
+		b.WriteString("_(no events in range)_\n")
+	}
+	return b.String(), rows.Err()
+}
+
+// markdownEvent maps one indexed event to a digest label and body. It returns an
+// empty body for noise the digest should omit.
+func markdownEvent(kind, role, tool, text string) (string, string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", ""
+	}
+	switch role {
+	case "user":
+		return "User", text
+	case "assistant":
+		if kind == "tool_call" {
+			return "Tool call", text
+		}
+		return "Assistant", text
+	case "tool":
+		// Successful tool output is the bulk of a transcript and rarely needed for
+		// handoff; errors are the signal worth keeping.
+		if kind != "tool_result" || !strings.HasPrefix(text, "[error]") {
+			return "", ""
+		}
+		label := "Tool result"
+		if tool != "" {
+			label += " `" + tool + "`"
+		}
+		return label, quoteLines(short(text, 800))
+	case "system":
+		if kind == "summary" {
+			return "Summary", quoteLines(text)
+		}
+		return "", ""
+	}
+	if kind == "tool_call" {
+		return "Tool call", text
+	}
+	return "Event", text
+}
+
+// quoteLines renders text as a Markdown blockquote, keeping multi-line content intact.
+func quoteLines(s string) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = "> " + l
+	}
+	return strings.Join(lines, "\n")
+}
+
+func pluralEvents(n int) string {
+	if n == 1 {
+		return "1 event"
+	}
+	return fmt.Sprintf("%d events", n)
+}
+
 // SQLResult is a read-only query result.
 type SQLResult struct {
 	Columns   []string `json:"columns"`
