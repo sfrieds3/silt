@@ -67,7 +67,7 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 
 	mcp.AddTool(s, &mcp.Tool{Name: "silt_search", Annotations: ro,
-		Description: "Full-text search (SQLite FTS5, bm25-ranked, stemmed) over every message, tool call, and tool result in past sessions. Filter by project, host, source, kind, tool, model, branch, cwd, dates, or session. Returns snippets with session id and seq; set context to inline events around each hit, then read a wider window with silt_sql (see its recipes)."},
+		Description: "Full-text search (SQLite FTS5, stemmed) over every message, tool call, and tool result in past sessions. bm25 candidates are reranked by role, tool, recency, and session diversity. Filter by project, host, source, kind, tool, model, branch, cwd, dates, or session. Returns snippets with session id and seq; set context to inline events around each hit, then read a wider window with silt_sql (see its recipes)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a searchArgs) (*mcp.CallToolResult, any, error) {
 			pre(ctx)
 			hits, err := q.Search(ctx, a.Query, a.SearchOpts)

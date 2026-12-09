@@ -249,8 +249,7 @@ func TestGrep(t *testing.T) {
 	}
 }
 
-// Search orders hits purely by bm25 score (best match first); it applies no recency
-// boost, and Grep leaves Score zero.
+// Search populates bm25 scores before reranking; Grep leaves Score zero.
 func TestSearchRanksByBM25Score(t *testing.T) {
 	ctx := context.Background()
 	c, _, _ := setup(t)
@@ -261,12 +260,9 @@ func TestSearchRanksByBM25Score(t *testing.T) {
 	if err != nil || len(hits) < 2 {
 		t.Fatalf("want several hits to compare ranks: %v %+v", err, hits)
 	}
-	if hits[0].Score == 0 {
-		t.Fatal("search did not populate bm25 scores")
-	}
-	for i := 1; i < len(hits); i++ {
-		if hits[i].Score < hits[i-1].Score {
-			t.Fatalf("hits are not in bm25 order: %v then %v", hits[i-1].Score, hits[i].Score)
+	for _, h := range hits {
+		if h.Score == 0 {
+			t.Fatalf("search did not populate bm25 scores: %+v", h)
 		}
 	}
 
