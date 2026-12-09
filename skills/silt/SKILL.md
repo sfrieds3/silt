@@ -12,7 +12,7 @@ description: Search past coding-agent sessions (Pi, Claude Code, Codex, other ma
 1. **Search:** `silt search "parser panic empty input" --project . -n 10`. All words must match (stemmed). If nothing matches every word, results fall back to any word. Drop `--project .` to search every project, and add `--since 30d` to narrow by date.
 2. **Read around a hit:** add `--context 2` to the search to inline the surrounding events, or `silt read <session-id> --around <seq> -C 8` for a wider window. Hits print as `<session-id> #<seq>`.
 3. **Refine:** try other terms (error text, file names, tool names, branch names), or page through with `silt read <id> --from <seq>`.
-4. **Browse when you don't know the words:** `silt sessions --project . --since 14d`.
+4. **Browse when you don't know the words:** `silt projects` / `silt branches` summarize where past work lives, then `silt sessions --project . --since 14d`.
 5. **Aggregate with SQL:** `silt schema`, then `silt sql "SELECT …"` (read-only).
 
 Found the session you want to continue? `silt resume <session-id>` prints the agent command that reopens it, with the cwd (and says so when the agent has no resume support).

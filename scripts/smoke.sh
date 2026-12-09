@@ -14,6 +14,7 @@ fi
 mkdir -p "$tmp/sessions/demo-app"
 cat > "$tmp/sessions/demo-app/s1.jsonl" <<'JSONL'
 {"type":"session","version":3,"id":"smoke-1","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app"}
+{"type":"custom","customType":"worktree-selection","data":{"branchLabel":"feat/smoke"}}
 {"type":"message","id":"m1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":[{"type":"text","text":"why does the parser panic on empty input"}]}}
 {"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"go test ./parser"}}]}}
 {"type":"message","id":"m3","timestamp":"2026-01-02T03:04:08.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","content":[{"type":"text","text":"panic: index out of range"}],"isError":true}}
@@ -42,6 +43,8 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 "$silt" sessions --project /work/demo-app --json | grep -q '"events": 4' || fail "sessions"
 "$silt" sessions --cwd /work/demo-app --json | grep -q '"events": 4' || fail "cwd filter"
 "$silt" search "parser panic" --tool bash --json | grep -q '"tool": "bash"' || fail "tool filter"
+"$silt" projects --json | grep -q '"project": "/work/demo-app"' || fail "projects"
+"$silt" branches --json | grep -q '"branch": "feat/smoke"' || fail "branches"
 "$silt" read smoke-1 --around 3 -C 1 | grep -q 'index out of range' || fail "read"
 "$silt" resume smoke-1 | grep -q 'pi --session smoke-1' || fail "resume"
 [[ $("$silt" sql "SELECT count(*) FROM events" --json | tr -d ' \n') == *'"rows":[[4]]'* ]] || fail "sql"
