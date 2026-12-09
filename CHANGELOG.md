@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.7.0](https://github.com/sfrieds3/silt/compare/v0.6.0...v0.7.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **mcp:** fold silt_sessions and silt_read into silt_sql recipes ([#77](https://github.com/sfrieds3/silt/issues/77))
+
+### Features
+
+* add export for Markdown session digests ([#60](https://github.com/sfrieds3/silt/issues/60)) ([2a39da9](https://github.com/sfrieds3/silt/commit/2a39da95cf95b11fefc833e970cfbfb9ee4f3040))
+* add project and branch summary commands ([#59](https://github.com/sfrieds3/silt/issues/59)) ([6f473ca](https://github.com/sfrieds3/silt/commit/6f473ca1c2fdef6b6ba4c2656094e8a554b3dc04))
+* add silt doctor for index and config health ([#56](https://github.com/sfrieds3/silt/issues/56)) ([5852ce4](https://github.com/sfrieds3/silt/commit/5852ce41cc34235291911e6094d97e95a5f3bce4))
+* add silt prune for index retention ([#62](https://github.com/sfrieds3/silt/issues/62)) ([d1fb60b](https://github.com/sfrieds3/silt/commit/d1fb60b5f53b75eb861ea7f64f2d55c7d32603ae))
+* add silt resume to print the command that reopens a session ([#57](https://github.com/sfrieds3/silt/issues/57)) ([c048fbd](https://github.com/sfrieds3/silt/commit/c048fbd39ef13ea71c67529d4dbb772805a31928))
+* add silt tree for session hierarchies ([#50](https://github.com/sfrieds3/silt/issues/50)) ([816875f](https://github.com/sfrieds3/silt/commit/816875f97b2a3fdf222b5d556a4eb03446949a18))
+* add SQL views for common agent queries ([#55](https://github.com/sfrieds3/silt/issues/55)) ([b366ce1](https://github.com/sfrieds3/silt/commit/b366ce190eaef145d8cc94ba7010db25fa5164f4))
+* add tool, model, branch, and cwd filters ([#58](https://github.com/sfrieds3/silt/issues/58)) ([bbdb9ff](https://github.com/sfrieds3/silt/commit/bbdb9ff178d5ede7725b8ed48a541e0ed6e368bb))
+* capture token usage and add cost report ([#61](https://github.com/sfrieds3/silt/issues/61)) ([055443f](https://github.com/sfrieds3/silt/commit/055443fb3d683e20ea1d89b182ad63bd65cc7f91))
+* **index:** add --dry-run to preview re-indexes and removals ([#72](https://github.com/sfrieds3/silt/issues/72)) ([6474193](https://github.com/sfrieds3/silt/commit/6474193c423b2ce66ce4fa57d9f4ebbb3a90e103))
+* **ingest:** index gzip- and zstd-compressed transcripts ([#78](https://github.com/sfrieds3/silt/issues/78)) ([989c25c](https://github.com/sfrieds3/silt/commit/989c25c2b549b69bf769cd531df0b9d6ab0aa912))
+* **mcp:** add stats tool, session resources, and workflow prompts ([#63](https://github.com/sfrieds3/silt/issues/63)) ([ac21849](https://github.com/sfrieds3/silt/commit/ac218492b36b70f29bd6a8b7f5dbabfe433f1431))
+* **mcp:** fold silt_sessions and silt_read into silt_sql recipes ([#77](https://github.com/sfrieds3/silt/issues/77)) ([746a392](https://github.com/sfrieds3/silt/commit/746a3924b9a53fc73d2af26b36f22655cee610ba))
+* **mcp:** make the refresh interval configurable ([#73](https://github.com/sfrieds3/silt/issues/73)) ([c166ff3](https://github.com/sfrieds3/silt/commit/c166ff3892746c8537d1317133bcc101a81da086))
+* rerank search hits with role, tool, and recency signals ([#54](https://github.com/sfrieds3/silt/issues/54)) ([20fc6e6](https://github.com/sfrieds3/silt/commit/20fc6e6aca44b76961fc3bd6835b21fd313d49d5))
+* **search:** inline surrounding context in search and grep hits ([#64](https://github.com/sfrieds3/silt/issues/64)) ([da1df93](https://github.com/sfrieds3/silt/commit/da1df930b0fded4b836852be015fa9254488faf7))
+* **store:** add FTS5 prefix index for prefix queries ([#70](https://github.com/sfrieds3/silt/issues/70)) ([81ed969](https://github.com/sfrieds3/silt/commit/81ed96920e879631a748b680a1b93ccb7852251a))
+
+
+### Bug Fixes
+
+* **smoke:** merge the duplicated MCP tool loop ([#80](https://github.com/sfrieds3/silt/issues/80)) ([ad052b4](https://github.com/sfrieds3/silt/commit/ad052b41a9f08bd6c9fddb989a9da158adc26b44))
+* **store:** check schema and freshness on read-only opens ([#69](https://github.com/sfrieds3/silt/issues/69)) ([70b8ab1](https://github.com/sfrieds3/silt/commit/70b8ab1bcf3206305cc210659e86dbbebba4ee00))
+* **store:** reset a mismatched index schema before applying the current one ([#68](https://github.com/sfrieds3/silt/issues/68)) ([b83ab78](https://github.com/sfrieds3/silt/commit/b83ab785bc3ad71ff03e256e4c2d3004073cf7c9))
+
+
+### Performance
+
+* merge FTS segments after an indexing pass ([#53](https://github.com/sfrieds3/silt/issues/53)) ([ac0efeb](https://github.com/sfrieds3/silt/commit/ac0efebd5e11b7e90ba1f84d20e4d72adea0ed4c))
+* **query:** collapse search fallback into one OR pass ([#71](https://github.com/sfrieds3/silt/issues/71)) ([13a1f58](https://github.com/sfrieds3/silt/commit/13a1f5843e12dfeb5f7d287c8feaad8d3845deca))
+
 ## [0.6.0](https://github.com/sfrieds3/silt/compare/v0.5.0...v0.6.0) (2026-12-08)
 
 
