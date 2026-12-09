@@ -2,6 +2,14 @@
 
 <p align="center"><img src="docs/icon.svg" width="128" alt="silt: a magnifying glass over layered sediment with a paw-print fossil"></p>
 
+<p align="center">
+  <a href="https://github.com/sfrieds3/silt/actions/workflows/ci.yml"><img src="https://github.com/sfrieds3/silt/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/sfrieds3/silt/releases"><img src="https://img.shields.io/github/v/release/sfrieds3/silt" alt="Latest release"></a>
+  <img src="https://img.shields.io/github/go-mod/go-version/sfrieds3/silt" alt="Go version">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/sfrieds3/silt" alt="License"></a>
+  <img src="https://img.shields.io/badge/MCP-stdio-5b8def" alt="MCP over stdio">
+</p>
+
 Searchable memory for coding agents, built as agentic search over their own transcripts.
 
 silt doesn't extract facts, write summaries, or run "dreaming" jobs. It indexes the raw session logs that Pi, Claude Code, Codex, and other agents already write. Agents then query those logs with full-text search and read-only SQL when a question comes up, so information is compressed only once there's an actual question to answer. The approach follows [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory). In that post, agentic search over raw event logs matches or beats specialized memory systems, and its advantage grows as models get stronger.
