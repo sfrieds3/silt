@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	. "github.com/sfrieds3/silt/internal/config"
 	"github.com/sfrieds3/silt/internal/sync"
@@ -150,6 +151,40 @@ cache_write = 3.75
 		if _, err := Load(p); err == nil {
 			t.Errorf("%s: want error", name)
 		}
+	}
+}
+
+func TestRefreshInterval(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body string
+		want time.Duration
+		bad  bool
+	}{
+		"default":  {body: "", want: 30 * time.Second},
+		"custom":   {body: "refresh_interval = \"5m\"\n", want: 5 * time.Minute},
+		"zero":     {body: "refresh_interval = \"0s\"\n", want: 0},
+		"invalid":  {body: "refresh_interval = \"soon\"\n", bad: true},
+		"negative": {body: "refresh_interval = \"-1s\"\n", bad: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "c.toml")
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := Load(p)
+			if tc.bad {
+				if err == nil {
+					t.Fatal("want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := c.RefreshEvery(); got != tc.want {
+				t.Fatalf("RefreshEvery() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

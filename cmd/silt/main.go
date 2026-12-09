@@ -41,7 +41,7 @@ Usage:
   silt schema                              print the SQL schema
   silt stats                               sessions/events per host and source
   silt cost [filters] [--by session|project|model] [-n N]   tokens and estimated spend
-  silt mcp [--refresh]                     MCP server on stdio (tools: silt_sessions/search/grep/read/sql)
+  silt mcp [--refresh] [--refresh-interval DUR]  MCP server on stdio (tools: silt_search/grep/sql)
   silt config [init|path|show]             manage ~/.config/silt/config.toml
   silt version
 
@@ -889,10 +889,28 @@ func formatTokens(n int64) string {
 	return fmt.Sprint(n)
 }
 
+// debounce returns a function that reports whether a re-index may run now, updating its
+// clock when it may. A non-positive interval allows every call; calls may come from
+// concurrent tool invocations, so the state is guarded.
+func debounce(every time.Duration) func() bool {
+	var mu gosync.Mutex
+	var last time.Time
+	return func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if every > 0 && time.Since(last) < every {
+			return false
+		}
+		last = time.Now()
+		return true
+	}
+}
+
 func cmdMCP(ctx context.Context, args []string) error {
 	var g globals
 	fs := newFlags("mcp", &g)
-	refresh := fs.Bool("refresh", false, "incrementally re-index local sources before tool calls (at most every 30s)")
+	refresh := fs.Bool("refresh", false, "incrementally re-index local sources before tool calls (throttled by refresh_interval)")
+	refreshInterval := fs.String("refresh-interval", "", "override refresh_interval, e.g. 30s or 0s")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
@@ -900,17 +918,21 @@ func cmdMCP(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	every := c.RefreshEvery()
+	if *refreshInterval != "" {
+		d, err := time.ParseDuration(*refreshInterval)
+		if err != nil || d < 0 {
+			return fmt.Errorf("refresh-interval %q: want a non-negative duration like 30s", *refreshInterval)
+		}
+		every = d
+	}
 	var before func(context.Context)
 	if *refresh {
-		var mu gosync.Mutex
-		var last time.Time
+		allow := debounce(every)
 		before = func(ctx context.Context) {
-			mu.Lock()
-			defer mu.Unlock()
-			if time.Since(last) < 30*time.Second {
+			if !allow() {
 				return
 			}
-			last = time.Now()
 			st, err := indexOnce(ctx, c, false, false, nil)
 			if errors.Is(err, store.ErrLocked) {
 				return // another process is indexing; its results land in the same db
@@ -970,7 +992,7 @@ func cmdConfig(args []string, out io.Writer) error {
 		if c.FromFile() {
 			src = c.Path()
 		}
-		fmt.Fprintf(out, "config: %s\nindex:  %s\nmirror: %s\nhost:   %s\n", src, c.Index, c.Mirror, c.Host)
+		fmt.Fprintf(out, "config: %s\nindex:  %s\nmirror: %s\nhost:   %s\nrefresh: %s\n", src, c.Index, c.Mirror, c.Host, c.RefreshEvery())
 		for _, s := range c.Sources {
 			where := s.Root
 			if s.Adapter == "command" {
