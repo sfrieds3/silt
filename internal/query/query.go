@@ -709,6 +709,117 @@ Recipes (silt_sql replaces the old silt_sessions and silt_read MCP tools):
   FROM events WHERE session_id = 'host/source/native_id' AND seq BETWEEN 100 AND 140 ORDER BY seq;
   -- raw transcript JSON is not indexed: use file, off, len with the file on disk (or 'silt read --raw')`
 
+// PruneOpts selects sessions to drop from the index. OlderThan is required and accepts
+// the same formats as Filter.Since (7d, 2w, 2026-01-31, RFC3339). A session is old when its
+// ended_at (or started_at when it never ended) is before the cutoff.
+type PruneOpts struct {
+	Filter
+	OlderThan string `json:"older_than" jsonschema:"required; drop sessions older than this: 90d, 2w, or 2026-01-31"`
+	DryRun    bool   `json:"dry_run,omitempty" jsonschema:"report what would be pruned without changing the index"`
+}
+
+// PruneResult summarizes one prune pass.
+type PruneResult struct {
+	Sessions int      `json:"sessions"`
+	Events   int      `json:"events"`
+	Files    int      `json:"files"`
+	Paths    []string `json:"paths,omitempty"` // transcript files fully removed from the index
+}
+
+// Prune deletes matching old sessions and their events from the index. A file is
+// removed only once none of its sessions remain, so a transcript that also holds a
+// newer session keeps that session. The index is a cache and rebuilds from the
+// transcripts, so this never touches the source files.
+func (q Q) Prune(ctx context.Context, o PruneOpts) (*PruneResult, error) {
+	if strings.TrimSpace(o.OlderThan) == "" {
+		return nil, fmt.Errorf("older-than is required")
+	}
+	before, err := ParseTime(o.OlderThan)
+	if err != nil {
+		return nil, err
+	}
+	where, args, err := o.Filter.where("s")
+	if err != nil {
+		return nil, err
+	}
+	age := `coalesce(nullif(s.ended_at,''), nullif(s.started_at,'')) < ?`
+	if where == "" {
+		where = " WHERE " + age
+	} else {
+		where += " AND " + age
+	}
+	args = append(args, before)
+
+	tx, err := q.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	// Remember the files behind matching sessions before deleting them, so a file is
+	// dropped only when it has no sessions left.
+	for _, stmt := range []string{
+		`DROP TABLE IF EXISTS temp.prune_files`,
+		`CREATE TEMP TABLE prune_files(id INTEGER PRIMARY KEY, path TEXT NOT NULL)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO prune_files(id, path) SELECT file_id, min(file) FROM sessions s`+where+` GROUP BY file_id`, args...); err != nil {
+		return nil, err
+	}
+
+	res := &PruneResult{}
+	if res.Events, err = execCount(ctx, tx, `DELETE FROM events WHERE session_id IN (SELECT s.id FROM sessions s`+where+`)`, args...); err != nil {
+		return nil, err
+	}
+	if res.Sessions, err = execCount(ctx, tx, `DELETE FROM sessions WHERE id IN (SELECT s.id FROM sessions s`+where+`)`, args...); err != nil {
+		return nil, err
+	}
+
+	orphan := `SELECT p.id, p.path FROM prune_files p WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.file_id = p.id) ORDER BY p.path`
+	rows, err := tx.QueryContext(ctx, orphan)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		var path string
+		if err := rows.Scan(&id, &path); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		res.Paths = append(res.Paths, path)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if res.Files, err = execCount(ctx, tx, `DELETE FROM files WHERE id IN (SELECT p.id FROM prune_files p WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.file_id = p.id))`); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS temp.prune_files`); err != nil {
+		return nil, err
+	}
+	if o.DryRun {
+		return res, nil // deferred rollback leaves the index untouched
+	}
+	return res, tx.Commit()
+}
+
+// execCount runs a write statement and returns how many rows it changed.
+func execCount(ctx context.Context, tx *sql.Tx, stmt string, args ...any) (int, error) {
+	r, err := tx.ExecContext(ctx, stmt, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := r.RowsAffected()
+	return int(n), err
+}
+
 // Stats reports index size per source.
 func (q Q) Stats(ctx context.Context) (*SQLResult, error) {
 	cols, rows, _, err := store.QueryMaps(ctx, q.DB, 1000, `SELECT host, source, count(*) AS sessions, sum(n_events) AS events, min(started_at) AS oldest, max(ended_at) AS newest FROM sessions GROUP BY host, source ORDER BY host, source`)

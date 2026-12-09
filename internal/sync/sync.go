@@ -274,6 +274,59 @@ func remotePath(p string) string {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// RemoveMirrorFiles deletes mirrored transcript files under mirrorRoot, then removes
+// directories left empty up to the root. Paths outside the mirror are ignored, so a
+// local source transcript can never be deleted by mistake. With dryRun it only counts
+// what would be removed. It returns the count and any per-file errors.
+func RemoveMirrorFiles(mirrorRoot string, paths []string, dryRun bool) (int, []error) {
+	root, err := filepath.Abs(mirrorRoot)
+	if err != nil {
+		return 0, []error{err}
+	}
+	removed := 0
+	var errs []error
+	for _, p := range paths {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		rel, err := filepath.Rel(root, abs)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue // not a mirrored file
+		}
+		if _, err := os.Lstat(abs); err != nil {
+			if !os.IsNotExist(err) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if !dryRun {
+			if err := os.Remove(abs); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			removeEmptyDirs(filepath.Dir(abs), root)
+		}
+		removed++
+	}
+	return removed, errs
+}
+
+// removeEmptyDirs removes dir and its parents while they are empty, stopping at root.
+func removeEmptyDirs(dir, root string) {
+	for {
+		rel, err := filepath.Rel(root, dir)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return
+		}
+		if os.Remove(dir) != nil {
+			return // not empty, or already gone
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+
 // Args builds the rsync invocation. Never --delete: a transcript pruned on the remote stays
 // in the mirror, so history survives remote cleanup.
 func Args(ssh string, s config.Source, dest string, dryRun bool) []string {

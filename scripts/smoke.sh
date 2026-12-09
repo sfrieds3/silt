@@ -69,4 +69,14 @@ out=$({ printf '%s\n' \
 for want in silt_sessions silt_search silt_read silt_sql silt_stats 'smoke-1' 'silt://sessions' 'silt://sessions/ci/pi/smoke-1' search-read-refine session-recap; do
   grep -q "$want" <<<"$out" || fail "mcp missing $want"
 done
+
+# Prune drops old sessions from the index; a later index rebuilds them from the transcript.
+out=$("$silt" prune --older-than 2030-01-01 --dry-run)
+grep -q 'would prune 1 session' <<<"$out" || fail "prune dry run"
+[[ $("$silt" sql "SELECT count(*) FROM sessions" --json | tr -d ' \n') == *'"rows":[[1]]'* ]] || fail "dry run changed the index"
+out=$("$silt" prune --older-than 2030-01-01)
+grep -q 'pruned 1 session' <<<"$out" || fail "prune"
+[[ $("$silt" sql "SELECT count(*) FROM sessions" --json | tr -d ' \n') == *'"rows":[[0]]'* ]] || fail "prune left sessions behind"
+"$silt" index >/dev/null
+[[ $("$silt" sql "SELECT count(*) FROM sessions" --json | tr -d ' \n') == *'"rows":[[1]]'* ]] || fail "index did not rebuild pruned sessions"
 echo "smoke: ok"

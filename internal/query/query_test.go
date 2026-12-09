@@ -526,3 +526,61 @@ func TestSearchORRanksAllTermMatchesFirst(t *testing.T) {
 		t.Fatalf("row matching both terms did not rank first: %+v", hits)
 	}
 }
+
+func TestPruneOldSessions(t *testing.T) {
+	ctx := context.Background()
+	c, _, _ := setup(t)
+	index(t, c)
+	s, err := store.Open(c.Index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	q := query.Q{DB: s.DB}
+
+	opts := query.PruneOpts{Filter: query.Filter{Project: "/work/demo-app"}, OlderThan: "2026-02-01"}
+
+	// A dry run reports the same counts but changes nothing.
+	opts.DryRun = true
+	res, err := q.Prune(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sessions != 2 || res.Events != 4 || res.Files != 2 || len(res.Paths) != 2 {
+		t.Fatalf("dry run = %+v, want 2 sessions, 4 events, 2 files", res)
+	}
+	if rows, _ := q.Sessions(ctx, query.Filter{}, 10); len(rows) != 3 {
+		t.Fatalf("dry run removed rows: %+v", rows)
+	}
+
+	opts.DryRun = false
+	res, err = q.Prune(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Sessions != 2 || res.Events != 4 || res.Files != 2 {
+		t.Fatalf("prune = %+v, want 2 sessions, 4 events, 2 files", res)
+	}
+	rows, err := q.Sessions(ctx, query.Filter{}, 10)
+	if err != nil || len(rows) != 1 || rows[0].ID != "box/pi/sess-c" {
+		t.Fatalf("remaining sessions = %+v (%v), want only sess-c", rows, err)
+	}
+	if h, _ := q.Search(ctx, "parser", query.SearchOpts{}); len(h) != 0 {
+		t.Fatalf("pruned events still searchable: %+v", h)
+	}
+	if h, _ := q.Search(ctx, "unrelated", query.SearchOpts{}); len(h) != 1 {
+		t.Fatalf("kept session lost: %+v", h)
+	}
+	var files int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM files`).Scan(&files); err != nil || files != 1 {
+		t.Fatalf("files = %d (%v), want 1", files, err)
+	}
+
+	// Nothing left for this host, and a missing --older-than is rejected.
+	if res, err := q.Prune(ctx, query.PruneOpts{Filter: query.Filter{Host: "other"}, OlderThan: "2026-02-01"}); err != nil || res.Sessions != 0 {
+		t.Fatalf("host filter = %+v (%v), want no matches", res, err)
+	}
+	if _, err := q.Prune(ctx, query.PruneOpts{}); err == nil {
+		t.Fatal("missing older-than should fail")
+	}
+}
