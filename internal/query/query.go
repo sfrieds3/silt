@@ -8,13 +8,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/sfrieds3/silt/internal/ingest"
-	"github.com/sfrieds3/silt/internal/pricing"
 	"github.com/sfrieds3/silt/internal/store"
 )
 
@@ -444,13 +442,9 @@ const Schema = `Tables (SQLite, read-only):
   events(rowid, session_id → sessions.id, seq 'line index in transcript', entry_id, parent_id, ts,
          kind 'message|tool_call|tool_result|summary|task|note', role 'user|assistant|tool|system',
          tool, text 'flattened, truncated, secrets redacted')
-  usage(session_id → sessions.id, event_key 'stable per model call', seq, ts, model,
-        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-        cost_usd 'provider-reported, NULL when it must be estimated')
   events_fts(text, tool) FTS5, porter stemming; join events_fts.rowid = events.rowid;
          use: WHERE events_fts MATCH 'term*' ; rank with bm25(events_fts); snippet(events_fts,0,'«','»','…',24)
 Tips: tool calls show as "→ toolname: args" in text; edits are tool IN ('edit','write','Edit','Write','multi_edit').
-      Token totals: input + output + cache_read + cache_write (input excludes cache).
 Recipes (silt_sql replaces the old silt_sessions and silt_read MCP tools):
   -- browse sessions newest first; drop filters you do not need
   SELECT id, project, branch, title, started_at, ended_at, n_events FROM sessions
@@ -470,144 +464,6 @@ func (q Q) Stats(ctx context.Context) (*SQLResult, error) {
 		return nil, err
 	}
 	return &SQLResult{Columns: cols, Rows: rows}, nil
-}
-
-// CostOpts selects which usage rows to summarize and how to group them.
-type CostOpts struct {
-	Filter
-	By    string         `json:"by,omitempty" jsonschema:"group by: session (default), project, or model"`
-	Limit int            `json:"limit,omitempty" jsonschema:"max groups (default all)"`
-	Rates []pricing.Rate `json:"-"`
-}
-
-// CostRow is one group's token and spend totals. CostUSD combines the provider's recorded
-// cost with estimates from pricing rates; Unpriced counts usage rows no rate matched.
-type CostRow struct {
-	Group      string  `json:"group"`
-	Project    string  `json:"project,omitempty"`
-	Models     string  `json:"models,omitempty"`
-	Sessions   int     `json:"sessions"`
-	Input      int64   `json:"input_tokens"`
-	Output     int64   `json:"output_tokens"`
-	CacheRead  int64   `json:"cache_read_tokens"`
-	CacheWrite int64   `json:"cache_write_tokens"`
-	Total      int64   `json:"total_tokens"`
-	CostUSD    float64 `json:"cost_usd"`
-	Unpriced   int     `json:"unpriced,omitempty"`
-}
-
-// Cost summarizes token usage and estimated spend per session, project, or model.
-func (q Q) Cost(ctx context.Context, o CostOpts) ([]CostRow, error) {
-	by := o.By
-	if by == "" {
-		by = "session"
-	}
-	if by != "session" && by != "project" && by != "model" {
-		return nil, fmt.Errorf("bad group %q (want session, project, or model)", by)
-	}
-	where, args, err := o.Filter.where("s")
-	if err != nil {
-		return nil, err
-	}
-	rows, err := q.DB.QueryContext(ctx, `SELECT u.session_id, coalesce(s.project,''), coalesce(u.model,''),
-		u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cache_write_tokens, u.cost_usd
-		FROM usage u JOIN sessions s ON s.id = u.session_id`+where, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	type agg struct {
-		row      CostRow
-		models   map[string]bool
-		sessions map[string]bool
-		cost     float64
-		unpriced int
-	}
-	groups := map[string]*agg{}
-	var order []string
-	for rows.Next() {
-		var sid, project, model string
-		var in, out, cr, cw int64
-		var cost sql.NullFloat64
-		if err := rows.Scan(&sid, &project, &model, &in, &out, &cr, &cw, &cost); err != nil {
-			return nil, err
-		}
-		key := sid
-		switch by {
-		case "project":
-			key = project
-		case "model":
-			key = model
-		}
-		if key == "" {
-			key = "(unknown)"
-		}
-		a := groups[key]
-		if a == nil {
-			a = &agg{row: CostRow{Group: key}, models: map[string]bool{}, sessions: map[string]bool{}}
-			groups[key] = a
-			order = append(order, key)
-		}
-		if by == "session" {
-			a.row.Project = project
-		}
-		a.row.Input += in
-		a.row.Output += out
-		a.row.CacheRead += cr
-		a.row.CacheWrite += cw
-		a.sessions[sid] = true
-		if model != "" {
-			a.models[model] = true
-		}
-		switch {
-		case cost.Valid:
-			a.cost += cost.Float64
-		default:
-			if r, ok := pricing.Lookup(model, o.Rates); ok {
-				a.cost += r.Cost(in, out, cr, cw)
-			} else if in+out+cr+cw > 0 {
-				a.unpriced++
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	outRows := make([]CostRow, 0, len(order))
-	for _, k := range order {
-		a := groups[k]
-		a.row.Sessions = len(a.sessions)
-		a.row.CostUSD = a.cost
-		a.row.Unpriced = a.unpriced
-		a.row.Total = a.row.Input + a.row.Output + a.row.CacheRead + a.row.CacheWrite
-		if by == "session" {
-			a.row.Models = joinSet(a.models)
-		}
-		outRows = append(outRows, a.row)
-	}
-	sort.SliceStable(outRows, func(i, j int) bool {
-		if outRows[i].CostUSD != outRows[j].CostUSD {
-			return outRows[i].CostUSD > outRows[j].CostUSD
-		}
-		if outRows[i].Total != outRows[j].Total {
-			return outRows[i].Total > outRows[j].Total
-		}
-		return outRows[i].Group < outRows[j].Group
-	})
-	if o.Limit > 0 && len(outRows) > o.Limit {
-		outRows = outRows[:o.Limit]
-	}
-	return outRows, nil
-}
-
-func joinSet(set map[string]bool) string {
-	items := make([]string, 0, len(set))
-	for s := range set {
-		items = append(items, s)
-	}
-	sort.Strings(items)
-	return strings.Join(items, ",")
 }
 
 func (q Q) resolve(ctx context.Context, s string) (string, error) {

@@ -8,7 +8,7 @@ import (
 const piFixture = `{"type":"session","version":3,"id":"sess-1","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app"}
 {"type":"model_change","id":"a1","parentId":null,"timestamp":"2026-01-02T03:04:06.000Z","provider":"example","modelId":"demo-model"}
 {"type":"message","id":"a2","parentId":"a1","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"user","content":[{"type":"text","text":"fix the flaky parser test"}]}}
-{"type":"message","id":"a3","parentId":"a2","timestamp":"2026-01-02T03:04:08.000Z","message":{"role":"assistant","model":"demo-model","content":[{"type":"thinking","thinking":"hmm"},{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"go test ./parser"}}],"usage":{"input":100,"output":20,"cacheRead":50,"cacheWrite":10,"totalTokens":180,"cost":{"total":0.0123}}}}
+{"type":"message","id":"a3","parentId":"a2","timestamp":"2026-01-02T03:04:08.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hmm"},{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"go test ./parser"}}]}}
 {"type":"message","id":"a4","parentId":"a3","timestamp":"2026-01-02T03:04:09.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","content":[{"type":"text","text":"FAIL TestParse"}],"isError":true}}
 {"type":"custom_message","customType":"llm-turn-timer","content":"⏱ 6s","id":"a5","parentId":"a4","timestamp":"2026-01-02T03:04:10.000Z"}
 {"type":"session_info","id":"a6","parentId":"a5","timestamp":"2026-01-02T03:04:11.000Z","name":"parser-flake"}
@@ -47,14 +47,11 @@ func TestPi(t *testing.T) {
 	if p.Events[0].Off == 0 || p.Events[0].Len == 0 {
 		t.Fatalf("offsets %+v", p.Events[0])
 	}
-	if len(p.Usage) != 1 || p.Usage[0].Model != "demo-model" || p.Usage[0].Input != 100 || p.Usage[0].Output != 20 || p.Usage[0].CacheRead != 50 || p.Usage[0].CacheWrite != 10 || p.Usage[0].CostUSD == nil || *p.Usage[0].CostUSD != 0.0123 {
-		t.Fatalf("usage %+v", p.Usage)
-	}
 }
 
 const claudeFixture = `{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-01-02T03:04:05.000Z","sessionId":"cs-1","cwd":"/work/demo-app","gitBranch":"main","message":{"role":"user","content":"rename the widget"}}
 {"type":"user","uuid":"u0","isMeta":true,"timestamp":"2026-01-02T03:04:05.000Z","sessionId":"cs-1","message":{"role":"user","content":"<local-command-caveat>x"}}
-{"type":"assistant","uuid":"u2","parentUuid":"u1","timestamp":"2026-01-02T03:04:06.000Z","sessionId":"cs-1","message":{"id":"msg-1","role":"assistant","model":"demo-model","usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":50,"cache_creation_input_tokens":10},"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"rg widget"}}]}}
+{"type":"assistant","uuid":"u2","parentUuid":"u1","timestamp":"2026-01-02T03:04:06.000Z","sessionId":"cs-1","message":{"role":"assistant","model":"demo-model","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"rg widget"}}]}}
 {"type":"user","uuid":"u3","parentUuid":"u2","timestamp":"2026-01-02T03:04:07.000Z","sessionId":"cs-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"src/widget.go"}]}}
 {"type":"assistant","uuid":"u4","parentUuid":"u3","timestamp":"2026-01-02T03:04:08.000Z","sessionId":"cs-1","message":{"role":"assistant","model":"demo-model","content":[{"type":"text","text":"Renamed it to gadget."}]}}
 {"type":"ai-title","aiTitle":"Widget rename","sessionId":"cs-1"}
@@ -77,9 +74,6 @@ func TestClaude(t *testing.T) {
 	if p.Events[1].Kind != "tool_call" || p.Events[2].Kind != "tool_result" || p.Events[2].Text != "src/widget.go" {
 		t.Fatalf("%+v", p.Events)
 	}
-	if len(p.Usage) != 1 || p.Usage[0].Key != "msg-1" || p.Usage[0].Input != 100 || p.Usage[0].CacheRead != 50 || p.Usage[0].CacheWrite != 10 {
-		t.Fatalf("usage %+v", p.Usage)
-	}
 	sub, _ := Claude{}.Parse("/p/-work-demo-app/cs-1/subagents/agent-1.jsonl", strings.NewReader(claudeFixture))
 	if sub.Parsed[0].Session.Kind != "subagent" || sub.Parsed[0].Session.ParentNative != "cs-1" {
 		t.Fatalf("subagent %+v", sub.Parsed[0].Session)
@@ -92,8 +86,6 @@ const codexFixture = `{"timestamp":"2026-01-02T03:04:05.000Z","type":"session_me
 {"timestamp":"2026-01-02T03:04:07.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"add a retry"}]}}
 {"timestamp":"2026-01-02T03:04:08.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":\"ls\"}"}}
 {"timestamp":"2026-01-02T03:04:09.000Z","type":"response_item","payload":{"type":"function_call_output","output":"main.go"}}
-{"timestamp":"2026-01-02T03:04:10.000Z","type":"token_usage_record","payload":{"response_id":"r1","usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":30,"total_tokens":1030}}}
-{"timestamp":"2026-01-02T03:04:10.001Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":30,"total_tokens":1030}}}}
 {"timestamp":"2026-01-02T03:04:10.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Added retry."}]}}
 `
 
@@ -109,9 +101,6 @@ func TestCodex(t *testing.T) {
 	}
 	if len(p.Events) != 4 || p.Events[1].Text != "→ shell: ls" || p.Events[2].Text != "main.go" {
 		t.Fatalf("%+v", p.Events)
-	}
-	if len(p.Usage) != 1 || p.Usage[0].Model != "demo-model" || p.Usage[0].Input != 800 || p.Usage[0].CacheRead != 200 || p.Usage[0].Output != 30 {
-		t.Fatalf("usage %+v", p.Usage)
 	}
 }
 

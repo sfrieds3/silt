@@ -349,7 +349,7 @@ func (ix *Indexer) replaceTx(tx *sql.Tx, t Target, path string, size, mtime int6
 	}
 	for _, p := range parsed {
 		s := p.Session
-		if s.NativeID == "" || (len(p.Events) == 0 && len(p.Usage) == 0 && s.FirstPrompt == "") {
+		if s.NativeID == "" || (len(p.Events) == 0 && s.FirstPrompt == "") {
 			continue
 		}
 		sid := store.SessionID(t.Host, t.Source.Name, s.NativeID)
@@ -374,9 +374,6 @@ func (ix *Indexer) replaceTx(tx *sql.Tx, t Target, path string, size, mtime int6
 			if _, err := evStmt.Exec(sid, e.Seq, nullable(e.EntryID), nullable(e.ParentID), e.TS, e.Kind, nullable(e.Role), nullable(e.Tool), ix.Redact.Apply(e.Text), e.Off, e.Len); err != nil {
 				return err
 			}
-		}
-		if err := insertUsage(tx, sid, p.Usage); err != nil {
-			return err
 		}
 		st.Sessions++
 		st.Events += len(p.Events)
@@ -422,7 +419,7 @@ func (ix *Indexer) appendTx(tx *sql.Tx, t Target, path string, fileID, size, mti
 
 	for _, p := range parsed {
 		s := p.Session
-		if s.NativeID == "" || (len(p.Events) == 0 && len(p.Usage) == 0 && !hasSessionMeta(s)) {
+		if s.NativeID == "" || (len(p.Events) == 0 && !hasSessionMeta(s)) {
 			continue
 		}
 		row := byNative[s.NativeID]
@@ -433,7 +430,7 @@ func (ix *Indexer) appendTx(tx *sql.Tx, t Target, path string, fileID, size, mti
 		}
 		if row == nil {
 			// A new session appearing later in a multi-session file.
-			if err := ix.insertSession(tx, t, path, fileID, s, p.Events, p.Usage, st); err != nil {
+			if err := ix.insertSession(tx, t, path, fileID, s, p.Events, st); err != nil {
 				return err
 			}
 			continue
@@ -465,9 +462,6 @@ func (ix *Indexer) appendTx(tx *sql.Tx, t Target, path string, fileID, size, mti
 				return err
 			}
 		}
-		if err := insertUsage(tx, row.id, p.Usage); err != nil {
-			return err
-		}
 		st.Sessions++
 		st.Events += len(p.Events)
 	}
@@ -475,7 +469,7 @@ func (ix *Indexer) appendTx(tx *sql.Tx, t Target, path string, fileID, size, mti
 }
 
 // insertSession adds one session and its events for a file that has no row for it yet.
-func (ix *Indexer) insertSession(tx *sql.Tx, t Target, path string, fileID int64, s model.Session, events []model.Event, usage []model.Usage, st *Stats) error {
+func (ix *Indexer) insertSession(tx *sql.Tx, t Target, path string, fileID int64, s model.Session, events []model.Event, st *Stats) error {
 	sid := store.SessionID(t.Host, t.Source.Name, s.NativeID)
 	parent := ""
 	if s.ParentNative != "" {
@@ -500,9 +494,6 @@ func (ix *Indexer) insertSession(tx *sql.Tx, t Target, path string, fileID int64
 			sid, e.Seq, nullable(e.EntryID), nullable(e.ParentID), e.TS, e.Kind, nullable(e.Role), nullable(e.Tool), ix.Redact.Apply(e.Text), e.Off, e.Len); err != nil {
 			return err
 		}
-	}
-	if err := insertUsage(tx, sid, usage); err != nil {
-		return err
 	}
 	st.Sessions++
 	st.Events += len(events)
@@ -658,32 +649,6 @@ func nullable(s string) any {
 		return nil
 	}
 	return s
-}
-
-type execer interface {
-	Exec(query string, args ...any) (sql.Result, error)
-}
-
-// insertUsage records normalized token usage for one session. INSERT OR IGNORE keeps the
-// first row for a call: some transcripts repeat the same message (and its usage) once per
-// content block, and an incremental re-parse may see a call again.
-func insertUsage(db execer, sessionID string, usage []model.Usage) error {
-	for _, u := range usage {
-		key := u.Key
-		if key == "" {
-			key = fmt.Sprintf("seq:%d", u.Seq)
-		}
-		var cost any
-		if u.CostUSD != nil {
-			cost = *u.CostUSD
-		}
-		if _, err := db.Exec(`INSERT OR IGNORE INTO usage(session_id, event_key, seq, ts, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd)
-			VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			sessionID, key, u.Seq, nullable(u.TS), nullable(u.Model), u.Input, u.Output, u.CacheRead, u.CacheWrite, cost); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // ProjectOf maps a working directory to a project root, folding linked worktrees under

@@ -40,7 +40,6 @@ Usage:
   silt sql "SELECT ..."                    read-only SQL (silt schema for tables)
   silt schema                              print the SQL schema
   silt stats                               sessions/events per host and source
-  silt cost [filters] [--by session|project|model] [-n N]   tokens and estimated spend
   silt mcp [--refresh] [--refresh-interval DUR]  MCP server on stdio (tools: silt_search/grep/sql)
   silt config [init|path|show]             manage ~/.config/silt/config.toml
   silt version
@@ -104,8 +103,6 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return nil
 	case "stats":
 		return cmdStats(ctx, rest, out)
-	case "cost":
-		return cmdCost(ctx, rest, out)
 	case "mcp":
 		return cmdMCP(ctx, rest)
 	case "config":
@@ -811,89 +808,6 @@ func cmdStats(ctx context.Context, args []string, out io.Writer) error {
 	return table(out, res)
 }
 
-func cmdCost(ctx context.Context, args []string, out io.Writer) error {
-	var g globals
-	var f query.Filter
-	fs := newFlags("cost", &g)
-	filterFlags(fs, &f)
-	by := fs.String("by", "session", "group by session|project|model")
-	n := fs.Int("n", 0, "max groups (0 = all)")
-	if _, err := parse(fs, args); err != nil {
-		return err
-	}
-	normProject(&f)
-	c, err := loadCfg(g)
-	if err != nil {
-		return err
-	}
-	s, err := store.OpenReadOnly(c.Index)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	rows, err := (query.Q{DB: s.DB}).Cost(ctx, query.CostOpts{Filter: f, By: *by, Limit: *n, Rates: c.Pricing})
-	if err != nil || g.json {
-		return orJSON(out, rows, err)
-	}
-	return costTable(out, rows, *by)
-}
-
-func costTable(out io.Writer, rows []query.CostRow, by string) error {
-	if len(rows) == 0 {
-		fmt.Fprintln(out, "no token usage recorded")
-		return nil
-	}
-	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	switch by {
-	case "project":
-		fmt.Fprintln(tw, "PROJECT\tSESSIONS\tINPUT\tOUTPUT\tCACHE_R\tCACHE_W\tTOTAL\tCOST")
-	case "model":
-		fmt.Fprintln(tw, "MODEL\tSESSIONS\tINPUT\tOUTPUT\tCACHE_R\tCACHE_W\tTOTAL\tCOST")
-	default:
-		fmt.Fprintln(tw, "SESSION\tPROJECT\tMODELS\tINPUT\tOUTPUT\tCACHE_R\tCACHE_W\tTOTAL\tCOST")
-	}
-	unpriced := 0
-	for _, r := range rows {
-		cost := fmt.Sprintf("$%.4f", r.CostUSD)
-		if r.Unpriced > 0 {
-			cost += "*"
-			unpriced += r.Unpriced
-		}
-		tokens := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", formatTokens(r.Input), formatTokens(r.Output),
-			formatTokens(r.CacheRead), formatTokens(r.CacheWrite), formatTokens(r.Total), cost)
-		switch by {
-		case "project":
-			fmt.Fprintf(tw, "%s\t%d\t%s\n", r.Group, r.Sessions, tokens)
-		case "model":
-			fmt.Fprintf(tw, "%s\t%d\t%s\n", r.Group, r.Sessions, tokens)
-		default:
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Group, r.Project, r.Models, tokens)
-		}
-	}
-	if err := tw.Flush(); err != nil {
-		return err
-	}
-	if unpriced > 0 {
-		fmt.Fprintf(out, "\n* %d usage record(s) had no known price; their tokens are counted but cost is not. Add [[price]] entries to the config to estimate them.\n", unpriced)
-	}
-	return nil
-}
-
-func formatTokens(n int64) string {
-	switch {
-	case n >= 1_000_000_000:
-		return fmt.Sprintf("%.1fB", float64(n)/1e9)
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1e6)
-	case n >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1e3)
-	}
-	return fmt.Sprint(n)
-}
-
-// debounce returns a function that reports whether a re-index may run now, updating its
-// clock when it may. A non-positive interval allows every call; calls may come from
-// concurrent tool invocations, so the state is guarded.
 func debounce(every time.Duration) func() bool {
 	var mu gosync.Mutex
 	var last time.Time

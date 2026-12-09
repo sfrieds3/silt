@@ -121,39 +121,6 @@ func TestRejects(t *testing.T) {
 	}
 }
 
-func TestPricingConfig(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "c.toml")
-	os.WriteFile(p, []byte(`
-[[source]]
-name = "pi"
-root = "/tmp/x"
-[[price]]
-model = "demo-model"
-input = 3.0
-output = 15.0
-cache_read = 0.3
-cache_write = 3.75
-`), 0o600)
-	c, err := Load(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(c.Pricing) != 1 || c.Pricing[0].Model != "demo-model" || c.Pricing[0].Output != 15 {
-		t.Fatalf("pricing %+v", c.Pricing)
-	}
-	for name, body := range map[string]string{
-		"missing model": "[[price]]\ninput = 1\n",
-		"negative rate": "[[price]]\nmodel = \"m\"\ninput = -1\n",
-	} {
-		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".toml")
-		os.WriteFile(p, []byte(body), 0o600)
-		if _, err := Load(p); err == nil {
-			t.Errorf("%s: want error", name)
-		}
-	}
-}
-
 func TestRefreshInterval(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body string

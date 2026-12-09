@@ -15,9 +15,9 @@ mkdir -p "$tmp/sessions/demo-app"
 cat > "$tmp/sessions/demo-app/s1.jsonl" <<'JSONL'
 {"type":"session","version":3,"id":"smoke-1","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app"}
 {"type":"message","id":"m1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":[{"type":"text","text":"why does the parser panic on empty input"}]}}
-{"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","model":"demo-model","content":[{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"go test ./parser"}}],"usage":{"input":100,"output":20,"cacheRead":50,"cacheWrite":0,"cost":{"total":0.01}}}}
+{"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"go test ./parser"}}]}}
 {"type":"message","id":"m3","timestamp":"2026-01-02T03:04:08.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","content":[{"type":"text","text":"panic: index out of range"}],"isError":true}}
-{"type":"message","id":"m4","timestamp":"2026-01-02T03:04:09.000Z","message":{"role":"assistant","model":"demo-model","content":[{"type":"text","text":"Added a length guard to the parser."}],"usage":{"input":200,"output":30,"cacheRead":100,"cacheWrite":0,"cost":{"total":0.02}}}}
+{"type":"message","id":"m4","timestamp":"2026-01-02T03:04:09.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Added a length guard to the parser."}]}}
 JSONL
 cat > "$tmp/config.toml" <<EOF2
 host = "ci"
@@ -45,10 +45,6 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 "$silt" read smoke-1 --around 3 -C 1 | grep -q 'index out of range' || fail "read"
 "$silt" resume smoke-1 | grep -q 'pi --session smoke-1' || fail "resume"
 [[ $("$silt" sql "SELECT count(*) FROM events" --json | tr -d ' \n') == *'"rows":[[4]]'* ]] || fail "sql"
-"$silt" schema | grep -q 'usage(' || fail "schema missing usage"
-"$silt" cost --by model --json | grep -q '"group": "demo-model"' || fail "cost by model"
-"$silt" cost --by model --json | grep -q '"cost_usd": 0.03' || fail "cost total"
-"$silt" cost --json | grep -q '"total_tokens": 500' || fail "cost tokens"
 if "$silt" sql "DELETE FROM events" 2>/dev/null; then fail "sql must be read-only"; fi
 
 # MCP: initialize, list tools, call search.
