@@ -64,7 +64,7 @@ The MCP server's instructions tell the agent to search before asking you to repe
 
 With no config file, silt indexes whichever of these exist: `~/.pi/agent/sessions`, `~/.pi/agent/side-sessions`, Pi subagent runs under `~/.pi/scratch/subagents`, `~/.claude/projects`, and `~/.codex/sessions`. Run `silt config init` to write `~/.config/silt/config.toml` (override with `SILT_CONFIG`), then edit it. The config usually names your own machines and paths, so keep it out of public repositories.
 
-Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recursively. Optional settings are `include` and `exclude` globs, matched against the path relative to `root`; the default include is `*.jsonl`. A pattern without a slash matches the file name at any depth (`*.jsonl`), a pattern with a slash is anchored at the root (`logs/*.jsonl`), and `**` matches any number of directories (`**/private/**`). Excludes win over includes.
+Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recursively. Optional settings are `include` and `exclude` globs, matched against the path relative to `root`; the default include is `*.jsonl` plus `*.jsonl.gz` and `*.jsonl.zst`. Gzip- and zstd-compressed transcripts are decompressed transparently while indexing, and `--raw` offsets refer to the decompressed stream. A pattern without a slash matches the file name at any depth (`*.jsonl`), a pattern with a slash is anchored at the root (`logs/*.jsonl`), and `**` matches any number of directories (`**/private/**`). Excludes win over includes.
 
 | Adapter | Reads |
 | --- | --- |

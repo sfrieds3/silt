@@ -194,18 +194,20 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 			ix.progress(t, *st, false)
 			return nil
 		}
-		f, err := os.Open(p)
+		f, compressed, err := openTranscript(p)
 		if err != nil {
 			st.Errors = append(st.Errors, err.Error())
 			return nil
 		}
 		// Append-only transcripts can resume at the byte offset of the last complete line.
 		// Anything suspicious (shrink, stale offset, missing state, --force) re-parses fully.
-		appending := ok && !ix.Force && fi.Offset >= 0 && fi.Offset <= info.Size()
+		// A compressed file's stored offset is meaningless against its on-disk size, so it
+		// is always parsed whole and its offset is stored as -1 to disable resuming.
+		appending := !compressed && ok && !ix.Force && fi.Offset >= 0 && fi.Offset <= info.Size()
 		start := adapter.Progress{}
 		if appending {
 			start = adapter.Progress{Seq: fi.NextSeq, Off: fi.Offset}
-			if _, err := f.Seek(fi.Offset, io.SeekStart); err != nil {
+			if _, err := f.(io.Seeker).Seek(fi.Offset, io.SeekStart); err != nil {
 				appending = false
 			}
 		}
@@ -217,7 +219,7 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 		} else {
 			if appending {
 				appending = false
-				if _, err := f.Seek(0, io.SeekStart); err != nil {
+				if _, err := f.(io.Seeker).Seek(0, io.SeekStart); err != nil {
 					f.Close()
 					st.Errors = append(st.Errors, err.Error())
 					return nil
@@ -227,6 +229,9 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 			progress = adapter.Progress{Seq: maxSeq(parsed.Parsed) + 1, Off: info.Size()}
 		}
 		f.Close()
+		if compressed {
+			progress.Off = -1
+		}
 		if perr != nil {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, perr))
 			return nil
@@ -674,18 +679,34 @@ func ProjectOf(cwd string) string {
 	return cwd
 }
 
-// ReadRaw returns the verbatim transcript line for an event.
+// ReadRaw returns the verbatim transcript line for an event. Offsets are into the
+// decompressed stream for compressed transcripts, so those are read sequentially.
 func ReadRaw(path string, off int64, n int) (string, error) {
-	f, err := os.Open(path)
+	f, compressed, err := openTranscript(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	buf := make([]byte, n)
-	if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
+	if !compressed {
+		if _, err := f.(io.ReaderAt).ReadAt(buf, off); err != nil && err != io.EOF {
+			return "", err
+		}
+		return string(buf), nil
+	}
+	if off > 0 {
+		if _, err := io.CopyN(io.Discard, f, off); err != nil {
+			if err == io.EOF {
+				return "", nil
+			}
+			return "", err
+		}
+	}
+	read, err := io.ReadFull(f, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return "", err
 	}
-	return string(buf), nil
+	return string(buf[:read]), nil
 }
 
 // Redactor masks likely secrets before text reaches the index.
