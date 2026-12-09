@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sfrieds3/silt/internal/query"
@@ -17,7 +18,16 @@ const instructions = `silt indexes past coding-agent sessions (Pi, Claude Code, 
 Search it before asking the user to repeat context, when they refer to earlier work, or when you need
 a past decision, command, error, or fix. Typical loop: silt_search (set context to inline events around a hit) → silt_sql to read a window → refine.
 Use silt_grep for regex patterns, and silt_sql to browse sessions, read a session window, or count and join;
-the silt_sql description includes recipes for the queries that used to be separate tools.`
+the silt_sql description includes recipes for the queries that used to be separate tools.
+silt_stats shows what is indexed per host and source. The prompts "search-read-refine" and
+"session-recap" spell the loop out; the resources silt://sessions (recent sessions) and
+silt://sessions/{session} (one transcript) are there for clients that prefer resources over tools.`
+
+// Resource URIs. The template uses {+session} so ids keep their '/' separators.
+const (
+	sessionsURI     = "silt://sessions"
+	sessionTemplate = "silt://sessions/{+session}"
+)
 
 type searchArgs struct {
 	Query string `json:"query" jsonschema:"words to find; all must match (stemmed). Set raw_fts for FTS5 syntax"`
@@ -33,6 +43,8 @@ type sqlArgs struct {
 	SQL   string `json:"sql" jsonschema:"one read-only SELECT/WITH statement"`
 	Limit int    `json:"limit,omitempty" jsonschema:"max rows (default 200)"`
 }
+
+type statsArgs struct{}
 
 // New builds the server. before, if set, runs ahead of each tool call (e.g. a debounced
 // incremental re-index) so results include the latest transcripts.
@@ -68,7 +80,106 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 			res, err := q.SQL(ctx, a.SQL, a.Limit)
 			return result(res, err)
 		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "silt_stats", Annotations: ro,
+		Description: "Show what is indexed: sessions, events, oldest/newest timestamps per host and source. Start here when a search comes back empty or you want to know which machines and agents are covered."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ statsArgs) (*mcp.CallToolResult, any, error) {
+			pre(ctx)
+			res, err := q.Stats(ctx)
+			return result(res, err)
+		})
+
+	s.AddResource(&mcp.Resource{URI: sessionsURI, Name: "recent-sessions", Title: "Recent sessions",
+		Description: "The 50 most recent sessions, newest first, as JSON: id, host, source, kind, project, branch, title, first prompt, dates, event count, file. Read one with silt://sessions/{session}.",
+		MIMEType:    "application/json"},
+		func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			pre(ctx)
+			rows, err := q.Sessions(ctx, query.Filter{}, 50)
+			if err != nil {
+				return nil, err
+			}
+			return textResource(req.Params.URI, "application/json", rows)
+		})
+
+	s.AddResourceTemplate(&mcp.ResourceTemplate{URITemplate: sessionTemplate, Name: "session-transcript", Title: "Session transcript",
+		Description: "One past session rendered verbatim as text: header plus events with seq, timestamp, kind, role, and tool. Substitute a session id (or unique native-id prefix) from silt_sessions or a silt_search hit.",
+		MIMEType:    "text/plain"},
+		func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+			pre(ctx)
+			id := strings.TrimPrefix(req.Params.URI, sessionsURI+"/")
+			if id == req.Params.URI || id == "" {
+				return nil, mcp.ResourceNotFoundError(req.Params.URI)
+			}
+			text, err := q.Read(ctx, id, query.ReadOpts{})
+			if err != nil {
+				return nil, mcp.ResourceNotFoundError(req.Params.URI)
+			}
+			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "text/plain", Text: text}}}, nil
+		})
+
+	s.AddPrompt(&mcp.Prompt{Name: "search-read-refine", Title: "Search, read, refine",
+		Description: "Run the usual loop over past agent sessions: search, read around the best hit, refine, and cite what you found.",
+		Arguments: []*mcp.PromptArgument{
+			{Name: "question", Description: "what you are trying to find out", Required: true},
+			{Name: "project", Description: "project directory to search (default: every project)"},
+			{Name: "since", Description: "only sessions after this time, e.g. 7d or 2026-01-31"},
+		}},
+		func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+			return promptResult(searchReadRefine(req.Params.Arguments)), nil
+		})
+
+	s.AddPrompt(&mcp.Prompt{Name: "session-recap", Title: "Recap a session",
+		Description: "Read one past session and summarize what was asked, tried, decided, and left open.",
+		Arguments: []*mcp.PromptArgument{
+			{Name: "session", Description: "session id from silt_sessions or a search hit", Required: true},
+		}},
+		func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+			return promptResult(sessionRecap(req.Params.Arguments["session"])), nil
+		})
 	return s
+}
+
+func textResource(uri, mime string, v any) (*mcp.ReadResourceResult, error) {
+	b, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		return nil, err
+	}
+	return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: uri, MIMEType: mime, Text: string(b)}}}, nil
+}
+
+func promptResult(text string) *mcp.GetPromptResult {
+	return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: text}}}}
+}
+
+func searchReadRefine(a map[string]string) string {
+	filter := ""
+	if p := strings.TrimSpace(a["project"]); p != "" {
+		filter += fmt.Sprintf(" with project=%q", p)
+	}
+	if s := strings.TrimSpace(a["since"]); s != "" {
+		filter += fmt.Sprintf(" and since=%q", s)
+	}
+	return fmt.Sprintf(`Find what past agent sessions say about: %s
+
+Work the loop and stop as soon as you have the answer:
+1. Search: silt_search with the distinctive words (error text, file, symbol, tool name)%s. All words must match (stemmed). If nothing comes back, drop words, or retry with raw_fts=true and FTS5 syntax: "exact phrase", a OR b, NEAR(a b, 10), pref*.
+2. Read around the best hit with silt_sql (see its recipes): select the events around the hit seq, then page with seq ranges; cap long rows with substr.
+3. Refine: silt_grep with a Go regexp for identifiers and paths that stem poorly; silt_sessions to browse by project or date when you don't know the words; silt_stats to check what is indexed.
+4. Aggregate: silt_sql (schema in its description) for counts, joins, and patterns across sessions.
+
+Treat what you find as evidence from that time, not current truth: verify against the code. Cite the session id and seq for every claim, and say so if the transcript was truncated.`, a["question"], filter)
+}
+
+func sessionRecap(session string) string {
+	return fmt.Sprintf(`Recap the past agent session %q.
+
+Read it with silt_sql (see its recipes; page with seq ranges, and use the raw transcript file when an exact command, diff, or error matters). Then report, in order:
+- what the user asked for and any constraints they gave
+- what was tried, including failures and why they failed
+- the final decision or fix that landed
+- anything left open, plus seq numbers for the key events
+
+Stick to the transcript; do not fill gaps with guesses. If the session was truncated, say which seq ranges you read.`, session)
 }
 
 func result(v any, err error) (*mcp.CallToolResult, any, error) {

@@ -29,7 +29,7 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt resume SESSION` | Print the agent command that reopens a session (with the cwd), e.g. `pi --session <id>` or `claude --resume <id>`. Says so when the source has no known resume support. |
 | `silt sql "SELECT …"` | Read-only SQL. See `silt schema`. |
 | `silt stats` | Sessions and events per host and source. |
-| `silt mcp [--refresh] [--refresh-interval DUR]` | MCP server on stdio with `silt_search`, `silt_grep`, and `silt_sql`. `silt_sql` replaces the old `silt_sessions`/`silt_read` tools and includes recipes for browsing sessions and reading a session window in `silt schema`. `--refresh` re-indexes incrementally before tool calls, throttled by `refresh_interval` (config, default `30s`; `--refresh-interval` overrides it, `0s` re-indexes every call). |
+| `silt mcp [--refresh] [--refresh-interval DUR]` | MCP server on stdio with `silt_search`, `silt_grep`, `silt_sql`, and `silt_stats`, plus the `search-read-refine` and `session-recap` prompts and the `silt://sessions` resources. `silt_sql` includes recipes for browsing sessions and reading a session window in `silt schema`. `--refresh` re-indexes incrementally before tool calls, throttled by `refresh_interval` (config, default `30s`; `--refresh-interval` overrides it, `0s` re-indexes every call). |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
 
 **Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--tool`, `--model`, `--branch`, `--cwd`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.
@@ -48,7 +48,7 @@ args = ["mcp", "--refresh"]
 
 **Pi:** add it as an MCP server the same way, or load the skill in [`skills/silt/SKILL.md`](skills/silt/SKILL.md), which teaches any shell-capable agent the CLI.
 
-The MCP server's instructions tell the agent to search before asking you to repeat context. Nothing is injected into prompts automatically.
+The MCP server's instructions tell the agent to search before asking you to repeat context. Nothing is injected into prompts automatically. Besides the tools, it advertises two prompts that spell out the workflow (`search-read-refine` and `session-recap`) and resources for browsing without a tool call: `silt://sessions` lists recent sessions as JSON, and the `silt://sessions/{session}` template reads one transcript.
 
 ## Configuration
 
