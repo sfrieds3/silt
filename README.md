@@ -29,7 +29,6 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt resume SESSION` | Print the agent command that reopens a session (with the cwd), e.g. `pi --session <id>` or `claude --resume <id>`. Says so when the source has no known resume support. |
 | `silt sql "SELECT …"` | Read-only SQL. See `silt schema`. |
 | `silt stats` | Sessions and events per host and source. |
-| `silt cost [filters] [--by session\|project\|model] [-n N]` | Token totals and estimated spend from the usage records in transcripts. Recorded provider cost is used when present; otherwise `[[price]]` rates (USD per million tokens) estimate it. Filters are the same as every query command. |
 | `silt mcp [--refresh] [--refresh-interval DUR]` | MCP server on stdio with `silt_search`, `silt_grep`, and `silt_sql`. `silt_sql` replaces the old `silt_sessions`/`silt_read` tools and includes recipes for browsing sessions and reading a session window in `silt schema`. `--refresh` re-indexes incrementally before tool calls, throttled by `refresh_interval` (config, default `30s`; `--refresh-interval` overrides it, `0s` re-indexes every call). |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
 
@@ -69,16 +68,6 @@ Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recu
 
 Built-in redaction masks common token formats (API keys, GitHub, GitLab, and Slack tokens, AWS keys, bearer tokens, private keys, `password=…`) before text reaches the index. Add your own patterns with `redact = ['regex', …]`. The raw transcripts are not modified. `silt read --raw` shows the raw line, so treat the index and its output as private.
 
-`silt cost` reads the token usage that Pi, Claude Code, and Codex record per model call. Pi transcripts often include the provider's own cost, which is used directly; other sources are estimated from a small built-in price table. Override or extend it with `[[price]]` entries, where `model` is a prefix and rates are USD per million tokens:
-
-```toml
-[[price]]
-model = "demo-model"   # matches demo-model and demo-model-2
-input = 3.0
-output = 15.0
-cache_read = 0.3
-cache_write = 3.75
-```
 
 ## Other machines
 
