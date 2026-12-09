@@ -38,6 +38,7 @@ fail() { echo "smoke: $*" >&2; exit 1; }
 "$silt" index --dry-run | grep -q '0 would be re-indexed' || fail "dry run after index"
 "$silt" index | grep -q '0 re-indexed' || fail "second index should be incremental"
 "$silt" search "parser panic" --json | grep -q '"session": "ci/pi/smoke-1"' || fail "search"
+"$silt" search "parser panic" --context 1 --json | grep -q '"hit": true' || fail "search context"
 "$silt" sessions --project /work/demo-app --json | grep -q '"events": 4' || fail "sessions"
 "$silt" sessions --cwd /work/demo-app --json | grep -q '"events": 4' || fail "cwd filter"
 "$silt" search "parser panic" --tool bash --json | grep -q '"tool": "bash"' || fail "tool filter"

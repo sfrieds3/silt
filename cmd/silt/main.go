@@ -33,8 +33,8 @@ Usage:
   silt index [--force] [--dry-run] [--quiet]   refresh the index from configured sources
   silt sync [--remote NAME] [--dry-run] [--verbose] [--json]   rsync remote transcripts into the mirror, then index
   silt sessions [filters] [-n N]          list sessions, newest first
-  silt search QUERY [filters] [--role R] [-n N] [--fts]
-  silt grep PATTERN [filters] [--role R] [-n N]
+  silt search QUERY [filters] [--role R] [-n N] [--context N] [--fts]
+  silt grep PATTERN [filters] [--role R] [-n N] [--context N]
   silt read SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--raw]
   silt resume SESSION                     print the command that reopens a session
   silt sql "SELECT ..."                    read-only SQL (silt schema for tables)
@@ -638,6 +638,7 @@ func cmdSearch(ctx context.Context, args []string, out io.Writer) error {
 	filterFlags(fs, &o.Filter)
 	fs.StringVar(&o.Role, "role", "", "user|assistant|tool|system")
 	fs.IntVar(&o.Limit, "n", 20, "limit")
+	fs.IntVar(&o.Context, "context", 0, "inline N events around each hit")
 	fs.BoolVar(&o.Raw, "fts", false, "raw FTS5 query syntax")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -672,6 +673,7 @@ func cmdGrep(ctx context.Context, args []string, out io.Writer) error {
 	filterFlags(fs, &o.Filter)
 	fs.StringVar(&o.Role, "role", "", "user|assistant|tool|system")
 	fs.IntVar(&o.Limit, "n", 20, "limit")
+	fs.IntVar(&o.Context, "context", 0, "inline N events around each hit")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err

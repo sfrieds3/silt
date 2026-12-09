@@ -90,19 +90,41 @@ type Hit struct {
 	Project string `json:"project,omitempty"`
 	// Score is the bm25 rank for Search; Grep leaves it zero.
 	Score float64 `json:"score,omitempty"`
+	// Context inlines nearby events when Search or Grep is called with Context > 0.
+	Context []ContextEvent `json:"context,omitempty"`
+}
+
+// ContextEvent is one event inlined around a hit, with Hit marking the matching event.
+type ContextEvent struct {
+	Seq  int    `json:"seq"`
+	TS   string `json:"ts,omitempty"`
+	Kind string `json:"kind"`
+	Role string `json:"role,omitempty"`
+	Tool string `json:"tool,omitempty"`
+	Text string `json:"text"`
+	Hit  bool   `json:"hit,omitempty"`
 }
 
 // SearchOpts tunes search.
 type SearchOpts struct {
 	Filter
-	Role  string `json:"role,omitempty" jsonschema:"only events with this role: user, assistant, tool, system"`
-	Limit int    `json:"limit,omitempty" jsonschema:"max hits (default 20, max 200)"`
-	Raw   bool   `json:"raw_fts,omitempty" jsonschema:"treat query as raw FTS5 syntax (AND/OR/NOT, NEAR, \"phrases\", prefix*); default quotes each word"`
+	Role    string `json:"role,omitempty" jsonschema:"only events with this role: user, assistant, tool, system"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"max hits (default 20, max 200)"`
+	Context int    `json:"context,omitempty" jsonschema:"inline this many events before/after each hit (default 0; max 10)"`
+	Raw     bool   `json:"raw_fts,omitempty" jsonschema:"treat query as raw FTS5 syntax (AND/OR/NOT, NEAR, \"phrases\", prefix*); default quotes each word"`
 }
 
 // Search runs FTS5 over event text, ranked by bm25 (best match first). Recency does
 // not affect the order; it is a plain score sort.
 func (q Q) Search(ctx context.Context, text string, o SearchOpts) ([]Hit, error) {
+	hits, err := q.searchText(ctx, text, o)
+	if err != nil {
+		return nil, err
+	}
+	return hits, q.attachContext(ctx, hits, o.Context)
+}
+
+func (q Q) searchText(ctx context.Context, text string, o SearchOpts) ([]Hit, error) {
 	if o.Raw {
 		return q.search(ctx, text, o)
 	}
@@ -154,8 +176,9 @@ func (q Q) search(ctx context.Context, match string, o SearchOpts) ([]Hit, error
 // GrepOpts tunes regex search.
 type GrepOpts struct {
 	Filter
-	Role  string `json:"role,omitempty" jsonschema:"only events with this role: user, assistant, tool, system"`
-	Limit int    `json:"limit,omitempty" jsonschema:"max hits (default 20, max 200)"`
+	Role    string `json:"role,omitempty" jsonschema:"only events with this role: user, assistant, tool, system"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"max hits (default 20, max 200)"`
+	Context int    `json:"context,omitempty" jsonschema:"inline this many events before/after each hit (default 0; max 10)"`
 }
 
 // Grep runs a Go regular expression over event text, reusing Search's filters and
@@ -211,7 +234,60 @@ func (q Q) Grep(ctx context.Context, pattern string, o GrepOpts) ([]Hit, error) 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return out, nil
+	return out, q.attachContext(ctx, out, o.Context)
+}
+
+// attachContext fills each hit's Context with the events around it, so one search
+// call can replace a follow-up read per hit. Context is capped to keep results small.
+func (q Q) attachContext(ctx context.Context, hits []Hit, n int) error {
+	if n <= 0 || len(hits) == 0 {
+		return nil
+	}
+	if n > 10 {
+		n = 10
+	}
+	for i := range hits {
+		w, err := q.window(ctx, hits[i].Session, hits[i].Seq, n)
+		if err != nil {
+			return err
+		}
+		hits[i].Context = w
+	}
+	return nil
+}
+
+// seqWindow finds the first and last seq within c events of around, counting events
+// rather than raw seq numbers (seq skips lines that were not indexed).
+func (q Q) seqWindow(ctx context.Context, session string, around, c int) (from, to int) {
+	_ = q.DB.QueryRowContext(ctx, `SELECT coalesce(min(seq), ?) FROM (SELECT seq FROM events WHERE session_id=? AND seq<=? ORDER BY seq DESC LIMIT ?)`, around, session, around, c+1).Scan(&from)
+	_ = q.DB.QueryRowContext(ctx, `SELECT coalesce(max(seq), ?) FROM (SELECT seq FROM events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?)`, around, session, around, c+1).Scan(&to)
+	return from, to
+}
+
+// window returns the events around a hit, marking the hit itself. Non-hit text is
+// truncated harder so a huge tool result cannot dominate the response.
+func (q Q) window(ctx context.Context, session string, around, c int) ([]ContextEvent, error) {
+	from, to := q.seqWindow(ctx, session, around, c)
+	rows, err := q.DB.QueryContext(ctx, `SELECT seq, coalesce(ts,''), kind, coalesce(role,''), coalesce(tool,''), text FROM events WHERE session_id=? AND seq BETWEEN ? AND ? ORDER BY seq`, session, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ContextEvent
+	for rows.Next() {
+		var e ContextEvent
+		if err := rows.Scan(&e.Seq, &e.TS, &e.Kind, &e.Role, &e.Tool, &e.Text); err != nil {
+			return nil, err
+		}
+		e.Hit = e.Seq == around
+		if e.Hit {
+			e.Text = short(e.Text, 8000)
+		} else {
+			e.Text = short(e.Text, 2000)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // grepSnippet renders the first regex match in s with «» around it and a window of
@@ -283,9 +359,7 @@ func (q Q) Read(ctx context.Context, session string, o ReadOpts) (string, error)
 		if c <= 0 {
 			c = 6
 		}
-		// Window by event count, not raw seq: seqs skip non-indexed lines.
-		_ = q.DB.QueryRowContext(ctx, `SELECT coalesce(min(seq), ?) FROM (SELECT seq FROM events WHERE session_id=? AND seq<=? ORDER BY seq DESC LIMIT ?)`, o.Around, id, o.Around, c+1).Scan(&from)
-		_ = q.DB.QueryRowContext(ctx, `SELECT coalesce(max(seq), ?) FROM (SELECT seq FROM events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?)`, o.Around, id, o.Around, c+1).Scan(&to)
+		from, to = q.seqWindow(ctx, id, o.Around, c)
 	}
 	if to <= 0 {
 		to = 1 << 30
