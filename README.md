@@ -30,7 +30,7 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt sql "SELECT …"` | Read-only SQL. See `silt schema`. |
 | `silt stats` | Sessions and events per host and source. |
 | `silt cost [filters] [--by session\|project\|model] [-n N]` | Token totals and estimated spend from the usage records in transcripts. Recorded provider cost is used when present; otherwise `[[price]]` rates (USD per million tokens) estimate it. Filters are the same as every query command. |
-| `silt mcp [--refresh]` | MCP server on stdio with `silt_sessions`, `silt_search`, `silt_grep`, `silt_read`, and `silt_sql`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
+| `silt mcp [--refresh]` | MCP server on stdio with `silt_search`, `silt_grep`, and `silt_sql`. `silt_sql` replaces the old `silt_sessions`/`silt_read` tools and includes recipes for browsing sessions and reading a session window in `silt schema`. `--refresh` re-indexes incrementally before tool calls, at most every 30 seconds. |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
 
 **Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--tool`, `--model`, `--branch`, `--cwd`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.

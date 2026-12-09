@@ -379,7 +379,18 @@ const Schema = `Tables (SQLite, read-only):
   events_fts(text, tool) FTS5, porter stemming; join events_fts.rowid = events.rowid;
          use: WHERE events_fts MATCH 'term*' ; rank with bm25(events_fts); snippet(events_fts,0,'«','»','…',24)
 Tips: tool calls show as "→ toolname: args" in text; edits are tool IN ('edit','write','Edit','Write','multi_edit').
-      Token totals: input + output + cache_read + cache_write (input excludes cache).`
+      Token totals: input + output + cache_read + cache_write (input excludes cache).
+Recipes (silt_sql replaces the old silt_sessions and silt_read MCP tools):
+  -- browse sessions newest first; drop filters you do not need
+  SELECT id, project, branch, title, started_at, ended_at, n_events FROM sessions
+  WHERE project = '/path/to/repo' AND substr(ended_at,1,10) >= date('now','-7 days')
+  ORDER BY ended_at DESC LIMIT 20;
+  -- resolve a session id or unique native-id prefix
+  SELECT id, title, file FROM sessions WHERE id = 'pre' OR native_id LIKE 'pre%';
+  -- page a session by seq (seqs skip non-indexed lines); cap long rows with substr
+  SELECT seq, ts, kind, coalesce(role,'') AS role, coalesce(tool,'') AS tool, substr(text,1,4000) AS text
+  FROM events WHERE session_id = 'host/source/native_id' AND seq BETWEEN 100 AND 140 ORDER BY seq;
+  -- raw transcript JSON is not indexed: use file, off, len with the file on disk (or 'silt read --raw')`
 
 // Stats reports index size per source.
 func (q Q) Stats(ctx context.Context) (*SQLResult, error) {

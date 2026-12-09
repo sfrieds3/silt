@@ -15,13 +15,9 @@ var Version = "dev"
 
 const instructions = `silt indexes past coding-agent sessions (Pi, Claude Code, Codex, and others, across machines).
 Search it before asking the user to repeat context, when they refer to earlier work, or when you need
-a past decision, command, error, or fix. Typical loop: silt_search → silt_read around a hit → refine.
-Use silt_sessions to browse by project/date, silt_grep for regex patterns, silt_sql for counts and joins.`
-
-type sessionsArgs struct {
-	query.Filter
-	Limit int `json:"limit,omitempty" jsonschema:"max sessions (default 20)"`
-}
+a past decision, command, error, or fix. Typical loop: silt_search → silt_sql to read the window around a hit → refine.
+Use silt_grep for regex patterns, and silt_sql to browse sessions, read a session window, or count and join;
+the silt_sql description includes recipes for the queries that used to be separate tools.`
 
 type searchArgs struct {
 	Query string `json:"query" jsonschema:"words to find; all must match (stemmed). Set raw_fts for FTS5 syntax"`
@@ -31,11 +27,6 @@ type searchArgs struct {
 type grepArgs struct {
 	Pattern string `json:"pattern" jsonschema:"Go regular expression (RE2: no backreferences or lookaround)"`
 	query.GrepOpts
-}
-
-type readArgs struct {
-	Session string `json:"session" jsonschema:"session id from search/sessions (or unique native-id prefix)"`
-	query.ReadOpts
 }
 
 type sqlArgs struct {
@@ -54,16 +45,8 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "silt", Version: Version}, &mcp.ServerOptions{Instructions: instructions})
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 
-	mcp.AddTool(s, &mcp.Tool{Name: "silt_sessions", Annotations: ro,
-		Description: "List past agent sessions newest first, with title, first prompt, project, branch, dates, and event count. Filter by project (default: all), host, source, kind, tool, model, branch, cwd, since/until."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, a sessionsArgs) (*mcp.CallToolResult, any, error) {
-			pre(ctx)
-			rows, err := q.Sessions(ctx, a.Filter, a.Limit)
-			return result(rows, err)
-		})
-
 	mcp.AddTool(s, &mcp.Tool{Name: "silt_search", Annotations: ro,
-		Description: "Full-text search (SQLite FTS5, bm25-ranked, stemmed) over every message, tool call, and tool result in past sessions. Filter by project, host, source, kind, tool, model, branch, cwd, dates, or session. Returns snippets with session id and seq; pass them to silt_read with around=seq."},
+		Description: "Full-text search (SQLite FTS5, bm25-ranked, stemmed) over every message, tool call, and tool result in past sessions. Filter by project, host, source, kind, tool, model, branch, cwd, dates, or session. Returns snippets with session id and seq; read the window with silt_sql (see its recipes)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a searchArgs) (*mcp.CallToolResult, any, error) {
 			pre(ctx)
 			hits, err := q.Search(ctx, a.Query, a.SearchOpts)
@@ -76,17 +59,6 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 			pre(ctx)
 			hits, err := q.Grep(ctx, a.Pattern, a.GrepOpts)
 			return result(hits, err)
-		})
-
-	mcp.AddTool(s, &mcp.Tool{Name: "silt_read", Annotations: ro,
-		Description: "Read a window of a past session verbatim (flattened text; raw=true adds the transcript JSON). Use around=<seq> from a search hit, or from_seq/to_seq to page."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, a readArgs) (*mcp.CallToolResult, any, error) {
-			pre(ctx)
-			text, err := q.Read(ctx, a.Session, a.ReadOpts)
-			if err != nil {
-				return errResult(err), nil, nil
-			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "silt_sql", Annotations: ro,
