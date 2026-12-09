@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="silt: a magnifying glass over layered sediment with a paw-print fossil">
+  <defs>
+    <clipPath id="card"><rect width="512" height="512" rx="104"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF8EA"/>
+      <stop offset="1" stop-color="#F4E4C8"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#EDF9FB"/>
+      <stop offset="1" stop-color="#C7E6EE"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.35" cy="0.3" r="0.7">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="512" height="512" fill="url(#bg)"/>
+
+    <!-- sediment layers -->
+    <path d="M0,286 C70,268 120,306 190,294 C270,280 330,318 400,300 C450,288 490,300 512,292 L512,512 L0,512 Z" fill="#D8B183"/>
+    <path d="M0,342 C80,324 140,362 214,348 C300,332 356,370 430,352 C468,344 494,352 512,346 L512,512 L0,512 Z" fill="#BE905C"/>
+    <path d="M0,400 C90,382 150,420 236,404 C320,388 380,426 460,408 C484,402 500,406 512,404 L512,512 L0,512 Z" fill="#9C6C40"/>
+    <path d="M0,456 C100,440 160,474 250,460 C340,446 400,478 512,458 L512,512 L0,512 Z" fill="#7A4F2C"/>
+    <path d="M0,318 C80,302 140,338 220,324 C310,308 370,344 512,320" fill="none" stroke="#A87B4A" stroke-width="4" opacity="0.5"/>
+    <path d="M0,376 C90,360 150,396 240,380 C330,364 390,400 512,378" fill="none" stroke="#8A5C34" stroke-width="4" opacity="0.4"/>
+
+    <!-- fossil fish buried in the silt -->
+    <g fill="none" stroke="#F3E3C6" stroke-width="7" stroke-linecap="round" opacity="0.9">
+      <path d="M344,430 q24,-18 48,0 q-24,18 -48,0"/>
+      <path d="M392,430 l20,-15 M392,430 l20,15"/>
+      <path d="M360,430 v-8 M372,430 v-10 M384,430 v-9"/>
+    </g>
+    <circle cx="354" cy="426" r="3.5" fill="#F3E3C6"/>
+
+    <!-- magnifying glass -->
+    <circle cx="222" cy="214" r="118" fill="url(#lens)" stroke="#3B2F26" stroke-width="22"/>
+    <circle cx="222" cy="214" r="118" fill="url(#glow)"/>
+
+    <!-- paw-print fossil seen through the lens -->
+    <g fill="#8A5C34" opacity="0.88">
+      <ellipse cx="222" cy="240" rx="35" ry="27"/>
+      <circle cx="190" cy="205" r="14"/>
+      <circle cx="215" cy="190" r="14"/>
+      <circle cx="241" cy="192" r="14"/>
+      <circle cx="262" cy="211" r="13"/>
+    </g>
+
+    <!-- handle -->
+    <line x1="312" y1="304" x2="392" y2="388" stroke="#3B2F26" stroke-width="34" stroke-linecap="round"/>
+    <line x1="318" y1="298" x2="380" y2="364" stroke="#5A473A" stroke-width="12" stroke-linecap="round" opacity="0.7"/>
+
+    <!-- lens shine -->
+    <path d="M150,168 a92,92 0 0,1 46,-40" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" opacity="0.8"/>
+
+    <!-- sparkles -->
+    <g fill="#E0A34A">
+      <path d="M120,120 l6,16 16,6 -16,6 -6,16 -6,-16 -16,-6 16,-6 z"/>
+      <path d="M384,140 l4,11 11,4 -11,4 -4,11 -4,-11 -11,-4 11,-4 z"/>
+    </g>
+  </g>
+</svg>
