@@ -13,16 +13,25 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/sfrieds3/silt/internal/config"
 	"github.com/sfrieds3/silt/internal/store"
+	"github.com/sfrieds3/silt/internal/transcript"
 )
 
-func encoded(t *testing.T, kind compression, body string) []byte {
+type testCompression int
+
+const (
+	testPlain testCompression = iota
+	testGzip
+	testZstd
+)
+
+func encoded(t *testing.T, kind testCompression, body string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	var w io.WriteCloser
 	switch kind {
-	case gzipCompressed:
+	case testGzip:
 		w = gzip.NewWriter(&buf)
-	case zstdCompressed:
+	case testZstd:
 		zw, err := zstd.NewWriter(&buf)
 		if err != nil {
 			t.Fatal(err)
@@ -40,7 +49,7 @@ func encoded(t *testing.T, kind compression, body string) []byte {
 	return buf.Bytes()
 }
 
-func writeCompressed(t *testing.T, path string, kind compression, body string) {
+func writeCompressed(t *testing.T, path string, kind testCompression, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, encoded(t, kind, body), 0o600); err != nil {
 		t.Fatal(err)
@@ -69,9 +78,9 @@ const twoLines = `{"session":"s1","role":"user","text":"compressed hello"}` + "\
 
 func TestIndexCompressedTranscripts(t *testing.T) {
 	src := t.TempDir()
-	writeCompressed(t, filepath.Join(src, "a.jsonl.gz"), gzipCompressed, twoLines)
-	writeCompressed(t, filepath.Join(src, "b.jsonl.zst"), zstdCompressed, twoLines)
-	writeCompressed(t, filepath.Join(src, "c.jsonl"), uncompressed, twoLines)
+	writeCompressed(t, filepath.Join(src, "a.jsonl.gz"), testGzip, twoLines)
+	writeCompressed(t, filepath.Join(src, "b.jsonl.zst"), testZstd, twoLines)
+	writeCompressed(t, filepath.Join(src, "c.jsonl"), testPlain, twoLines)
 
 	c, s := compressedIndex(t, src, "*.jsonl", "*.jsonl.gz", "*.jsonl.zst")
 
@@ -99,7 +108,7 @@ func TestIndexCompressedTranscripts(t *testing.T) {
 		if err := rows.Scan(&file, &off, &ln); err != nil {
 			t.Fatal(err)
 		}
-		raw, err := ReadRaw(file, off, ln)
+		raw, err := transcript.ReadRaw(file, off, ln)
 		if err != nil {
 			t.Fatalf("ReadRaw(%s, %d, %d): %v", file, off, ln, err)
 		}
@@ -116,7 +125,7 @@ func TestIndexCompressedTranscripts(t *testing.T) {
 func TestCompressedFileIsNeverResumed(t *testing.T) {
 	src := t.TempDir()
 	path := filepath.Join(src, "a.jsonl.gz")
-	writeCompressed(t, path, gzipCompressed, twoLines)
+	writeCompressed(t, path, testGzip, twoLines)
 	c, s := compressedIndex(t, src, "*.jsonl.gz")
 
 	fi, ok := s.FileState("box", "demo", path)
@@ -129,7 +138,7 @@ func TestCompressedFileIsNeverResumed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Write(encoded(t, gzipCompressed, `{"session":"s1","role":"user","text":"appended"}`+"\n")); err != nil {
+	if _, err := f.Write(encoded(t, testGzip, `{"session":"s1","role":"user","text":"appended"}`+"\n")); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
@@ -140,23 +149,5 @@ func TestCompressedFileIsNeverResumed(t *testing.T) {
 	}
 	if fi, _ := s.FileState("box", "demo", path); fi.Offset != -1 {
 		t.Fatalf("offset after re-index = %d, want -1", fi.Offset)
-	}
-}
-
-func TestCompressionByMagic(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "rotated.jsonl")
-	writeCompressed(t, path, gzipCompressed, twoLines)
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if kind, err := compressionOf(path, f); err != nil || kind != gzipCompressed {
-		t.Fatalf("compressionOf = %v, %v; want gzip", kind, err)
-	}
-	raw, err := ReadRaw(path, 0, 10)
-	if err != nil || raw != `{"session"` {
-		t.Fatalf("ReadRaw = %q, %v", raw, err)
 	}
 }

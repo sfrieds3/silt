@@ -107,6 +107,17 @@ func TestTools(t *testing.T) {
 			t.Errorf("silt_stats = %s, missing %s", text, want)
 		}
 	}
+
+	// The raw transcript line stays reachable through silt_sql's raw() function.
+	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "silt_sql", Arguments: map[string]any{
+		"sql": `SELECT raw(s.file, e.off, e.len) FROM events e JOIN sessions s ON s.id = e.session_id WHERE e.seq = 1 LIMIT 1`,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := toolText(t, res); !strings.Contains(text, `{\"type\":\"message\"`) {
+		t.Errorf("silt_sql raw() = %s, want the verbatim transcript line", text)
+	}
 }
 
 func TestResources(t *testing.T) {

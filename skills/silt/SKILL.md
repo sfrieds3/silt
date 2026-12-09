@@ -38,7 +38,7 @@ ORDER BY e.ts DESC LIMIT 20;
 
 ## Notes
 
-- Text is truncated and secrets are redacted. Use `silt read --raw` for the verbatim transcript line.
+- Text is truncated and secrets are redacted. Use `silt read --raw`, or `raw(file, off, len)` in `silt sql`, for the verbatim transcript line.
 - Your own live session is indexed too. Pass `--exclude-session <your id>` if it adds noise.
 - If results look stale, run `silt index` (incremental, usually under a second).
 - Treat what you find as evidence, not as current truth: code may have changed since. Cite the session and seq when you rely on it.

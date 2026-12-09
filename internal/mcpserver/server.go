@@ -189,7 +189,7 @@ Treat what you find as evidence from that time, not current truth: verify agains
 func sessionRecap(session string) string {
 	return fmt.Sprintf(`Recap the past agent session %q.
 
-Read it with silt_sql (see its recipes; page with seq ranges, and use the raw transcript file when an exact command, diff, or error matters). Then report, in order:
+Read it with silt_sql (see its recipes; page with seq ranges, and use raw(file, off, len) when an exact command, diff, or error matters). Then report, in order:
 - what the user asked for and any constraints they gave
 - what was tried, including failures and why they failed
 - the final decision or fix that landed

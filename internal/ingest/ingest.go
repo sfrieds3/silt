@@ -21,6 +21,7 @@ import (
 	"github.com/sfrieds3/silt/internal/config"
 	"github.com/sfrieds3/silt/internal/model"
 	"github.com/sfrieds3/silt/internal/store"
+	"github.com/sfrieds3/silt/internal/transcript"
 )
 
 // Stats summarizes one index run.
@@ -194,7 +195,7 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 			ix.progress(t, *st, false)
 			return nil
 		}
-		f, compressed, err := openTranscript(p)
+		f, compressed, err := transcript.Open(p)
 		if err != nil {
 			st.Errors = append(st.Errors, err.Error())
 			return nil
@@ -677,36 +678,6 @@ func ProjectOf(cwd string) string {
 		}
 	}
 	return cwd
-}
-
-// ReadRaw returns the verbatim transcript line for an event. Offsets are into the
-// decompressed stream for compressed transcripts, so those are read sequentially.
-func ReadRaw(path string, off int64, n int) (string, error) {
-	f, compressed, err := openTranscript(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	buf := make([]byte, n)
-	if !compressed {
-		if _, err := f.(io.ReaderAt).ReadAt(buf, off); err != nil && err != io.EOF {
-			return "", err
-		}
-		return string(buf), nil
-	}
-	if off > 0 {
-		if _, err := io.CopyN(io.Discard, f, off); err != nil {
-			if err == io.EOF {
-				return "", nil
-			}
-			return "", err
-		}
-	}
-	read, err := io.ReadFull(f, buf)
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return "", err
-	}
-	return string(buf[:read]), nil
 }
 
 // Redactor masks likely secrets before text reaches the index.

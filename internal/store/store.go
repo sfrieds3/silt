@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"net/url"
 	"os"
@@ -13,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+
+	"github.com/sfrieds3/silt/internal/transcript"
 )
 
 const schemaVersion = 3
@@ -210,13 +213,62 @@ func OpenReadOnly(path string) (*Store, error) {
 		return nil, err
 	}
 	dsn := sqliteURI(path) + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(10000)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, err
+	// A private driver carries the raw() SQL function into this read-only
+	// connection without touching the process-global "sqlite" driver.
+	drv := &sqlite.Driver{}
+	if err := drv.RegisterScalarFunction("raw", 3, rawSQL); err != nil {
+		return nil, fmt.Errorf("register raw(): %w", err)
 	}
+	db := sql.OpenDB(readOnlyConnector{drv: drv, dsn: dsn})
 	s := &Store{DB: db, Path: path}
 	s.warnings = s.healthWarnings()
 	return s, nil
+}
+
+// readOnlyConnector opens connections through one driver instance, so SQL
+// functions registered on it reach only these connections.
+type readOnlyConnector struct {
+	drv *sqlite.Driver
+	dsn string
+}
+
+func (c readOnlyConnector) Connect(context.Context) (driver.Conn, error) { return c.drv.Open(c.dsn) }
+func (c readOnlyConnector) Driver() driver.Driver                        { return c.drv }
+
+// maxRawBytes caps one raw() call so a query cannot ask the process to allocate
+// an arbitrary buffer.
+const maxRawBytes = 1 << 20
+
+// rawSQL implements raw(file, off, len): the verbatim transcript bytes for an
+// event, read from the file at the stored offset and length. It only reads.
+func rawSQL(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	if len(args) != 3 {
+		return nil, fmt.Errorf("raw(file, off, len) takes 3 arguments")
+	}
+	for _, a := range args {
+		if a == nil {
+			return nil, nil
+		}
+	}
+	file, ok := args[0].(string)
+	if !ok {
+		return nil, fmt.Errorf("raw: file must be text")
+	}
+	off, ok := args[1].(int64)
+	if !ok {
+		return nil, fmt.Errorf("raw: off must be an integer")
+	}
+	n, ok := args[2].(int64)
+	if !ok {
+		return nil, fmt.Errorf("raw: len must be an integer")
+	}
+	if off < 0 || n < 0 {
+		return nil, fmt.Errorf("raw: off and len must not be negative")
+	}
+	if n > maxRawBytes {
+		return nil, fmt.Errorf("raw: len %d exceeds the %d-byte cap", n, maxRawBytes)
+	}
+	return transcript.ReadRaw(file, off, int(n))
 }
 
 // healthWarnings checks the metadata a reader depends on without touching the index. A
