@@ -1,5 +1,7 @@
 # silt
 
+<p align="center"><img src="docs/icon.svg" width="128" alt="silt: a magnifying glass over layered sediment with a paw-print fossil"></p>
+
 Searchable memory for coding agents, built as agentic search over their own transcripts.
 
 silt doesn't extract facts, write summaries, or run "dreaming" jobs. It indexes the raw session logs that Pi, Claude Code, Codex, and other agents already write. Agents then query those logs with full-text search and read-only SQL when a question comes up, so information is compressed only once there's an actual question to answer. The approach follows [The bitter lesson for agent memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory). In that post, agentic search over raw event logs matches or beats specialized memory systems, and its advantage grows as models get stronger.
