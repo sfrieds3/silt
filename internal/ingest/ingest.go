@@ -113,6 +113,14 @@ func (ix *Indexer) Run(ctx context.Context, targets []Target) Stats {
 		ix.progress(t, st, true)
 		total.add(st)
 	}
+	// One pass is the right granularity: per-file transactions leave many small FTS
+	// segments, and merging them after the pass keeps search fast without paying the
+	// merge cost on every write.
+	if ctx.Err() == nil && (total.Changed > 0 || total.Removed > 0) {
+		if err := ix.Store.Optimize(); err != nil {
+			total.Errors = append(total.Errors, "optimize index: "+err.Error())
+		}
+	}
 	return total
 }
 
