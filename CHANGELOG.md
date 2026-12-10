@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.8.0](https://github.com/sfrieds3/silt/compare/v0.7.0...v0.8.0) (2026-12-10)
+
+
+### Features
+
+* **adapter:** keep the tail when truncating long text ([#85](https://github.com/sfrieds3/silt/issues/85)) ([144cfad](https://github.com/sfrieds3/silt/commit/144cfad2eb5b4df542c0c366f51eb12a6ed3eb45))
+* include models and last prompt in session rows ([#86](https://github.com/sfrieds3/silt/issues/86)) ([e67902c](https://github.com/sfrieds3/silt/commit/e67902c4b9fbf5c4d6d1add3e9a448e1871f1d0f))
+* **mcp:** compact tool output to cut input tokens ([#88](https://github.com/sfrieds3/silt/issues/88)) ([64e5c26](https://github.com/sfrieds3/silt/commit/64e5c269258d7d981456796dddfded2127b515a6))
+* **query:** collapse near-duplicate search hits ([#87](https://github.com/sfrieds3/silt/issues/87)) ([4d855c3](https://github.com/sfrieds3/silt/commit/4d855c30ab5a606099e36da760f17aab4a803b44))
+
+
+### Bug Fixes
+
+* **mcp:** restore raw transcript access through silt_sql raw() ([#83](https://github.com/sfrieds3/silt/issues/83)) ([8faa139](https://github.com/sfrieds3/silt/commit/8faa13912613bbb2296c59638390f56fe622de22))
+
 ## [0.7.0](https://github.com/sfrieds3/silt/compare/v0.6.0...v0.7.0) (2026-12-09)
 
 
