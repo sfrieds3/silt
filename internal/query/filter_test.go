@@ -69,16 +69,21 @@ func TestFilterFields(t *testing.T) {
 			t.Fatalf("sessions = %v, want %v", got, want)
 		}
 	}
-	wantHits := func(hits []query.Hit, want ...string) {
+	// Search collapses near-duplicates per session, so each session appears once;
+	// the duplicates count still shows how many matching events it stands for.
+	wantHits := func(hits []query.Hit, want map[string]int) {
 		t.Helper()
-		var got []string
+		got := map[string]int{}
 		for _, h := range hits {
-			got = append(got, strings.TrimPrefix(h.Session, "box/pi/"))
+			got[strings.TrimPrefix(h.Session, "box/pi/")] = h.Duplicates
 		}
-		sort.Strings(got)
-		sort.Strings(want)
-		if strings.Join(got, ",") != strings.Join(want, ",") {
+		if len(got) != len(want) {
 			t.Fatalf("hit sessions = %v, want %v", got, want)
+		}
+		for session, dups := range want {
+			if got[session] != dups {
+				t.Fatalf("hit sessions = %v, want %v", got, want)
+			}
 		}
 	}
 
@@ -103,13 +108,13 @@ func TestFilterFields(t *testing.T) {
 			t.Fatalf("tool filter leaked %q", h.Tool)
 		}
 	}
-	wantHits(hits, "sess-a", "sess-a", "sess-c", "sess-c")
+	wantHits(hits, map[string]int{"sess-a": 1, "sess-c": 1})
 	hits, _ = q.Search(ctx, "shared keyword", query.SearchOpts{Filter: query.Filter{Model: "other-model"}})
-	wantHits(hits, "sess-b", "sess-b", "sess-b")
+	wantHits(hits, map[string]int{"sess-b": 2})
 	hits, _ = q.Search(ctx, "shared keyword", query.SearchOpts{Filter: query.Filter{Branch: "feat/alpha"}})
-	wantHits(hits, "sess-a", "sess-a", "sess-a", "sess-c", "sess-c", "sess-c")
+	wantHits(hits, map[string]int{"sess-a": 2, "sess-c": 2})
 	hits, _ = q.Search(ctx, "shared keyword", query.SearchOpts{Filter: query.Filter{Cwd: "/work/other"}})
-	wantHits(hits, "sess-c", "sess-c", "sess-c")
+	wantHits(hits, map[string]int{"sess-c": 2})
 
 	hits, err = q.Grep(ctx, "keyword", query.GrepOpts{Filter: query.Filter{Tool: "edit"}})
 	if err != nil || len(hits) == 0 {
