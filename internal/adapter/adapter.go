@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/sfrieds3/silt/internal/model"
 )
@@ -117,14 +116,22 @@ func eachLineAt(r io.Reader, start Progress, fn func(seq int, off int64, line []
 	}
 }
 
-// Trunc shortens s to at most n runes, marking the cut.
+// Trunc shortens s to at most n runes, keeping the start and the end and
+// marking the omitted middle. Keeping the tail matters: a panic or error line
+// usually sits at the end of a long tool output, so head-only truncation would
+// discard exactly the part that explains the failure.
 func Trunc(s string, n int) string {
 	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	r := []rune(s)
-	return string(r[:n]) + fmt.Sprintf(" …[+%d chars]", len(r)-n)
+	if n < 0 {
+		n = 0
+	}
+	head := (n + 1) / 2
+	tail := n - head
+	return string(r[:head]) + fmt.Sprintf(" …[+%d chars]… ", len(r)-n) + string(r[len(r)-tail:])
 }
 
 // NormTS converts RFC3339-ish timestamps or unix milliseconds to UTC RFC3339 with millis.
