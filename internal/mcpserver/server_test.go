@@ -2,6 +2,7 @@ package mcpserver_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,6 +118,33 @@ func TestTools(t *testing.T) {
 	}
 	if text := toolText(t, res); !strings.Contains(text, `{\"type\":\"message\"`) {
 		t.Errorf("silt_sql raw() = %s, want the verbatim transcript line", text)
+	}
+}
+
+func TestToolOutputIsCompact(t *testing.T) {
+	ctx := context.Background()
+	cs := connect(t)
+	calls := []struct {
+		name string
+		args any
+	}{
+		{"silt_stats", nil},
+		{"silt_search", map[string]any{"query": "parser"}},
+		{"silt_sql", map[string]any{"sql": "SELECT * FROM sessions"}},
+	}
+	for _, c := range calls {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: c.name, Arguments: c.args})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		text := toolText(t, res)
+		if strings.Contains(text, "\n") {
+			t.Errorf("%s output is not compact: %q", c.name, text)
+		}
+		var v any
+		if err := json.Unmarshal([]byte(text), &v); err != nil {
+			t.Errorf("%s output is not JSON: %v", c.name, err)
+		}
 	}
 }
 
