@@ -133,3 +133,32 @@ func TestGeneric(t *testing.T) {
 		t.Fatal("want error for unknown field")
 	}
 }
+
+func TestTruncKeepsHeadAndTail(t *testing.T) {
+	if got := Trunc("  short  ", 10); got != "short" {
+		t.Fatalf("short: %q", got)
+	}
+	// Exact shape: n runes of content split evenly, with the dropped count marked.
+	in := strings.Repeat("H", 10) + strings.Repeat("M", 100) + strings.Repeat("T", 10)
+	want := strings.Repeat("H", 10) + " …[+100 chars]… " + strings.Repeat("T", 10)
+	if got := Trunc(in, 20); got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	// A real case: the explanation of a failure sits at the end of a long output.
+	long := strings.Repeat("noise line\n", 500) + "panic: index out of range [7] with length 3"
+	got := Trunc(long, 300)
+	if !strings.HasPrefix(got, "noise line") {
+		t.Fatalf("head lost: %q", got)
+	}
+	if !strings.HasSuffix(got, "panic: index out of range [7] with length 3") {
+		t.Fatalf("tail lost: %q", got)
+	}
+	// Multibyte input is cut on rune boundaries, not bytes.
+	wide := strings.Repeat("é", 20)
+	if out := Trunc(wide, 5); len([]rune(out)) == 0 || !strings.Contains(out, "é") {
+		t.Fatalf("rune cut: %q", out)
+	}
+	if out := Trunc(wide, 0); strings.ContainsRune(out, 'é') {
+		t.Fatalf("n=0 kept runes: %q", out)
+	}
+}

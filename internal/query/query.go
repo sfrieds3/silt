@@ -1244,11 +1244,19 @@ func clamp(v, def, max int) int {
 	return v
 }
 
+// short clips s to n runes for display, keeping the start and the end so a
+// trailing error or panic line is not lost.
 func short(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return string([]rune(s)[:n]) + "…"
+	if n < 0 {
+		n = 0
+	}
+	head := (n + 1) / 2
+	tail := n - head
+	return string(r[:head]) + "…" + string(r[len(r)-tail:])
 }
 
 func shortTS(ts string) string {
