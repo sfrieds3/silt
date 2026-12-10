@@ -3,7 +3,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -156,7 +155,7 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 }
 
 func textResource(uri, mime string, v any) (*mcp.ReadResourceResult, error) {
-	b, err := json.MarshalIndent(v, "", " ")
+	b, err := compactJSON(v)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +201,7 @@ func result(v any, err error) (*mcp.CallToolResult, any, error) {
 	if err != nil {
 		return errResult(err), nil, nil
 	}
-	b, err := json.MarshalIndent(v, "", " ")
+	b, err := compactJSON(v)
 	if err != nil {
 		return errResult(err), nil, nil
 	}
