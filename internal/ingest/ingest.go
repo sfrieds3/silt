@@ -352,8 +352,8 @@ func (ix *Indexer) replaceTx(tx *sql.Tx, t Target, path string, size, mtime int6
 	// Plain INSERTs: ids built below are unique per file, and a conflict should fail the file
 	// loudly instead of silently replacing a row (for sessions, REPLACE also cascades to its
 	// events and deletes another file's data).
-	sessStmt, err := tx.Prepare(`INSERT INTO sessions(id, host, source, native_id, file_id, file, kind, parent_id, cwd, project, branch, title, first_prompt, started_at, ended_at, models, n_events)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	sessStmt, err := tx.Prepare(`INSERT INTO sessions(id, host, source, native_id, file_id, file, kind, parent_id, cwd, project, branch, title, first_prompt, last_prompt, started_at, ended_at, models, n_events)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -380,6 +380,7 @@ func (ix *Indexer) replaceTx(tx *sql.Tx, t Target, path string, size, mtime int6
 		}
 		_, err := sessStmt.Exec(sid, t.Host, t.Source.Name, s.NativeID, fileID, path, s.Kind, nullable(parent),
 			s.Cwd, ProjectOf(s.Cwd), s.Branch, ix.Redact.Apply(s.Title), ix.Redact.Apply(s.FirstPrompt),
+			ix.Redact.Apply(lastUserPrompt(p.Events)),
 			s.StartedAt, s.EndedAt, strings.Join(s.Models, ","), len(p.Events))
 		if err != nil {
 			return err
@@ -405,11 +406,11 @@ func (ix *Indexer) appendTx(tx *sql.Tx, t Target, path string, fileID, size, mti
 	}
 
 	type sessRow struct {
-		id, nativeID, cwd, project, branch, title, firstPrompt, startedAt, endedAt, models, kind, parentID string
-		nEvents                                                                                            int
+		id, nativeID, cwd, project, branch, title, firstPrompt, lastPrompt, startedAt, endedAt, models, kind, parentID string
+		nEvents                                                                                                        int
 	}
 	rows, err := tx.Query(`SELECT id, native_id, coalesce(cwd,''), coalesce(project,''), coalesce(branch,''), coalesce(title,''),
-		coalesce(first_prompt,''), coalesce(started_at,''), coalesce(ended_at,''), coalesce(models,''), n_events, kind, coalesce(parent_id,'')
+		coalesce(first_prompt,''), coalesce(last_prompt,''), coalesce(started_at,''), coalesce(ended_at,''), coalesce(models,''), n_events, kind, coalesce(parent_id,'')
 		FROM sessions WHERE file_id=? ORDER BY rowid`, fileID)
 	if err != nil {
 		return err
@@ -418,7 +419,7 @@ func (ix *Indexer) appendTx(tx *sql.Tx, t Target, path string, fileID, size, mti
 	byNative := map[string]*sessRow{}
 	for rows.Next() {
 		r := &sessRow{}
-		if err := rows.Scan(&r.id, &r.nativeID, &r.cwd, &r.project, &r.branch, &r.title, &r.firstPrompt, &r.startedAt, &r.endedAt, &r.models, &r.nEvents, &r.kind, &r.parentID); err != nil {
+		if err := rows.Scan(&r.id, &r.nativeID, &r.cwd, &r.project, &r.branch, &r.title, &r.firstPrompt, &r.lastPrompt, &r.startedAt, &r.endedAt, &r.models, &r.nEvents, &r.kind, &r.parentID); err != nil {
 			rows.Close()
 			return err
 		}
@@ -462,10 +463,14 @@ func (ix *Indexer) appendTx(tx *sql.Tx, t Target, path string, fileID, size, mti
 		if firstPrompt == "" {
 			firstPrompt = ix.Redact.Apply(s.FirstPrompt)
 		}
-		if _, err := tx.Exec(`UPDATE sessions SET kind=?, parent_id=?, cwd=?, project=?, branch=?, title=?, first_prompt=?,
+		lastPrompt := row.lastPrompt
+		if lp := lastUserPrompt(p.Events); lp != "" {
+			lastPrompt = ix.Redact.Apply(lp)
+		}
+		if _, err := tx.Exec(`UPDATE sessions SET kind=?, parent_id=?, cwd=?, project=?, branch=?, title=?, first_prompt=?, last_prompt=?,
 			started_at=?, ended_at=?, models=?, n_events=? WHERE id=?`,
 			pick(s.Kind, row.kind), nullable(parent), cwd, project, pick(s.Branch, row.branch),
-			pick(ix.Redact.Apply(s.Title), row.title), firstPrompt,
+			pick(ix.Redact.Apply(s.Title), row.title), firstPrompt, lastPrompt,
 			minNonEmpty(row.startedAt, s.StartedAt), maxNonEmpty(row.endedAt, s.EndedAt),
 			mergeModels(row.models, s.Models), row.nEvents+len(p.Events), row.id); err != nil {
 			return err
@@ -496,10 +501,11 @@ func (ix *Indexer) insertSession(tx *sql.Tx, t Target, path string, fileID int64
 	if sid, err = sessionIDFor(tx, sid, path); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO sessions(id, host, source, native_id, file_id, file, kind, parent_id, cwd, project, branch, title, first_prompt, started_at, ended_at, models, n_events)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := tx.Exec(`INSERT INTO sessions(id, host, source, native_id, file_id, file, kind, parent_id, cwd, project, branch, title, first_prompt, last_prompt, started_at, ended_at, models, n_events)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sid, t.Host, t.Source.Name, s.NativeID, fileID, path, s.Kind, nullable(parent),
 		s.Cwd, ProjectOf(s.Cwd), s.Branch, ix.Redact.Apply(s.Title), ix.Redact.Apply(s.FirstPrompt),
+		ix.Redact.Apply(lastUserPrompt(events)),
 		s.StartedAt, s.EndedAt, strings.Join(s.Models, ","), len(events)); err != nil {
 		return err
 	}
@@ -545,6 +551,25 @@ func maxNonEmpty(a, b string) string {
 		return b
 	}
 	return a
+}
+
+// lastPromptCap bounds the stored last prompt the same way adapters bound first_prompt:
+// a session row stays small, and listing output truncates it further.
+const lastPromptCap = 300
+
+// lastUserPrompt returns the most recent real user message in events. Tool results
+// can carry role "user" in some adapters, so only message events count.
+func lastUserPrompt(events []model.Event) string {
+	for i := len(events) - 1; i >= 0; i-- {
+		e := events[i]
+		if e.Kind != "message" || e.Role != "user" {
+			continue
+		}
+		if t := strings.TrimSpace(e.Text); t != "" {
+			return adapter.Trunc(t, lastPromptCap)
+		}
+	}
+	return ""
 }
 
 func mergeModels(old string, add []string) string {

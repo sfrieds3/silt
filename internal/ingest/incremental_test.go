@@ -222,3 +222,63 @@ func TestOffsetAdvancesPastCompleteLines(t *testing.T) {
 		t.Fatalf("offset %d size %d", off, size)
 	}
 }
+
+// TestLastPromptTracksLatestUserMessage checks the sessions.last_prompt cache: a full
+// parse records the last real user message, an append only moves it forward when the
+// tail carries a newer one, tool results never count, and a full re-parse recomputes it.
+func TestLastPromptTracksLatestUserMessage(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(src, "s1.jsonl")
+	initial := line(`{"type":"session","id":"sess-1","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app"}`) +
+		line(`{"type":"message","id":"m1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":[{"type":"text","text":"first prompt"}]}}`) +
+		line(`{"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","model":"demo-model","content":[{"type":"text","text":"first answer"}]}}`)
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &config.Config{Host: "box", Index: filepath.Join(root, "index.db"),
+		Sources: []config.Source{{Name: "pi", Adapter: "pi", Root: src, Include: []string{"*.jsonl"}}}}
+	lastPrompt := func(s *store.Store) string {
+		t.Helper()
+		var p string
+		if err := s.DB.QueryRow(`SELECT coalesce(last_prompt,'') FROM sessions WHERE native_id='sess-1'`).Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	runIndex(t, c)
+	s := openIndex(t, c)
+	if got := lastPrompt(s); got != "first prompt" {
+		t.Fatalf("last_prompt after first index = %q", got)
+	}
+
+	// A tail with only an assistant answer, a tool result, and a bash execution (role
+	// "user" but kind tool_result) must not move the last prompt.
+	appendTo(t, path, line(`{"type":"message","id":"m3","timestamp":"2026-01-02T03:05:00.000Z","message":{"role":"assistant","model":"demo-model-2","content":[{"type":"text","text":"second answer"}]}}`)+
+		line(`{"type":"message","id":"m4","timestamp":"2026-01-02T03:05:01.000Z","message":{"role":"toolResult","toolName":"bash","content":[{"type":"text","text":"FAIL"}],"isError":true}}`)+
+		line(`{"type":"message","id":"m5","timestamp":"2026-01-02T03:05:02.000Z","message":{"role":"bashExecution","command":"ls","output":"demo"}}`))
+	runIndex(t, c)
+	if got := lastPrompt(s); got != "first prompt" {
+		t.Fatalf("last_prompt after non-user append = %q, want the old prompt", got)
+	}
+
+	appendTo(t, path, line(`{"type":"message","id":"m6","timestamp":"2026-01-02T03:06:00.000Z","message":{"role":"user","content":[{"type":"text","text":"second prompt"}]}}`))
+	runIndex(t, c)
+	if got := lastPrompt(s); got != "second prompt" {
+		t.Fatalf("last_prompt after user append = %q", got)
+	}
+
+	// A shrunk file is re-parsed from scratch, so the prompt goes back with it.
+	if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runIndex(t, c)
+	s = openIndex(t, c)
+	if got := lastPrompt(s); got != "first prompt" {
+		t.Fatalf("last_prompt after full re-parse = %q", got)
+	}
+}

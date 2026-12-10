@@ -40,18 +40,20 @@ type Filter struct {
 
 // SessionRow is one listed session.
 type SessionRow struct {
-	ID          string `json:"id"`
-	Host        string `json:"host"`
-	Source      string `json:"source"`
-	Kind        string `json:"kind"`
-	Project     string `json:"project,omitempty"`
-	Branch      string `json:"branch,omitempty"`
-	Title       string `json:"title,omitempty"`
-	FirstPrompt string `json:"first_prompt,omitempty"`
-	StartedAt   string `json:"started_at,omitempty"`
-	EndedAt     string `json:"ended_at,omitempty"`
-	Events      int    `json:"events"`
-	File        string `json:"file"`
+	ID          string   `json:"id"`
+	Host        string   `json:"host"`
+	Source      string   `json:"source"`
+	Kind        string   `json:"kind"`
+	Project     string   `json:"project,omitempty"`
+	Branch      string   `json:"branch,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	FirstPrompt string   `json:"first_prompt,omitempty"`
+	LastPrompt  string   `json:"last_prompt,omitempty"`
+	Models      []string `json:"models,omitempty"`
+	StartedAt   string   `json:"started_at,omitempty"`
+	EndedAt     string   `json:"ended_at,omitempty"`
+	Events      int      `json:"events"`
+	File        string   `json:"file"`
 }
 
 // Sessions lists sessions newest first.
@@ -61,7 +63,7 @@ func (q Q) Sessions(ctx context.Context, f Filter, limit int) ([]SessionRow, err
 		return nil, err
 	}
 	rows, err := q.DB.QueryContext(ctx, `SELECT s.id, s.host, s.source, s.kind, coalesce(s.project,''), coalesce(s.branch,''), coalesce(s.title,''), coalesce(s.first_prompt,''),
-		coalesce(s.started_at,''), coalesce(s.ended_at,''), s.n_events, s.file FROM sessions s`+where+` ORDER BY s.ended_at DESC LIMIT ?`, append(args, clamp(limit, 20, 500))...)
+		coalesce(s.last_prompt,''), coalesce(s.models,''), coalesce(s.started_at,''), coalesce(s.ended_at,''), s.n_events, s.file FROM sessions s`+where+` ORDER BY s.ended_at DESC LIMIT ?`, append(args, clamp(limit, 20, 500))...)
 	if err != nil {
 		return nil, err
 	}
@@ -69,13 +71,27 @@ func (q Q) Sessions(ctx context.Context, f Filter, limit int) ([]SessionRow, err
 	var out []SessionRow
 	for rows.Next() {
 		var r SessionRow
-		if err := rows.Scan(&r.ID, &r.Host, &r.Source, &r.Kind, &r.Project, &r.Branch, &r.Title, &r.FirstPrompt, &r.StartedAt, &r.EndedAt, &r.Events, &r.File); err != nil {
+		var models string
+		if err := rows.Scan(&r.ID, &r.Host, &r.Source, &r.Kind, &r.Project, &r.Branch, &r.Title, &r.FirstPrompt, &r.LastPrompt, &models, &r.StartedAt, &r.EndedAt, &r.Events, &r.File); err != nil {
 			return nil, err
 		}
 		r.FirstPrompt = short(r.FirstPrompt, 200)
+		r.LastPrompt = short(r.LastPrompt, 200)
+		r.Models = splitModels(models)
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// splitModels turns the sessions table's comma-separated model list into a slice.
+func splitModels(s string) []string {
+	var out []string
+	for _, m := range strings.Split(s, ",") {
+		if m = strings.TrimSpace(m); m != "" {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // ProjectRow is one project's share of the index: how many sessions and events
@@ -923,7 +939,7 @@ func (q Q) SQL(ctx context.Context, stmt string, limit int) (*SQLResult, error) 
 // Schema is the description agents get for SQL.
 const Schema = `Tables (SQLite, read-only):
   sessions(id TEXT PK 'host/source/native_id (file-qualified if shared)', host, source, native_id, kind 'main|subagent|side',
-           parent_id, cwd, project, branch, title, first_prompt, started_at, ended_at (ISO-8601 UTC),
+           parent_id, cwd, project, branch, title, first_prompt, last_prompt 'most recent user message', started_at, ended_at (ISO-8601 UTC),
            models 'comma-separated', n_events, file)
   events(rowid, session_id → sessions.id, seq 'line index in transcript', entry_id, parent_id, ts,
          kind 'message|tool_call|tool_result|summary|task|note', role 'user|assistant|tool|system',
@@ -940,7 +956,7 @@ Tips: tool calls show as "→ toolname: args" in text; edits are tool IN ('edit'
       Prefer the v_* views over re-joining events to sessions by hand.
 Recipes (silt_sql replaces the old silt_sessions and silt_read MCP tools):
   -- browse sessions newest first; drop filters you do not need
-  SELECT id, project, branch, title, started_at, ended_at, n_events FROM sessions
+  SELECT id, project, branch, title, models, last_prompt, started_at, ended_at, n_events FROM sessions
   WHERE project = '/path/to/repo' AND substr(ended_at,1,10) >= date('now','-7 days')
   ORDER BY ended_at DESC LIMIT 20;
   -- resolve a session id or unique native-id prefix

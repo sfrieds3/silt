@@ -79,6 +79,10 @@ func TestSchemaVersionBumpResetsIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed(t, s, []string{"old event"})
+	var want string
+	if err := s.DB.QueryRow(`SELECT value FROM meta WHERE key='schema_version'`).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
 	mustExec(t, s, `UPDATE meta SET value='2' WHERE key='schema_version'`)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
@@ -100,8 +104,8 @@ func TestSchemaVersionBumpResetsIndex(t *testing.T) {
 	if err := s2.DB.QueryRow(`SELECT value FROM meta WHERE key='schema_version'`).Scan(&v); err != nil {
 		t.Fatal(err)
 	}
-	if v != "3" {
-		t.Fatalf("schema_version = %q, want 3", v)
+	if v != want {
+		t.Fatalf("schema_version = %q, want %s", v, want)
 	}
 	if ddl := ftsDDL(t, s2); !strings.Contains(ddl, "prefix='2 3'") {
 		t.Fatalf("recreated events_fts has no prefix index: %s", ddl)

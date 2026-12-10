@@ -106,7 +106,7 @@ func New(q query.Q, before func(context.Context)) *mcp.Server {
 		})
 
 	s.AddResource(&mcp.Resource{URI: sessionsURI, Name: "recent-sessions", Title: "Recent sessions",
-		Description: "The 50 most recent sessions, newest first, as JSON: id, host, source, kind, project, branch, title, first prompt, dates, event count, file. Read one with silt://sessions/{session}.",
+		Description: "The 50 most recent sessions, newest first, as JSON: id, host, source, kind, project, branch, title, first and last prompt, models, dates, event count, file. Read one with silt://sessions/{session}.",
 		MIMEType:    "application/json"},
 		func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			pre(ctx)

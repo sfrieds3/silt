@@ -637,13 +637,17 @@ func cmdSessions(ctx context.Context, args []string, out io.Writer) error {
 		return orJSON(out, rows, err)
 	}
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "ENDED\tSOURCE\tPROJECT\tEVENTS\tTITLE / FIRST PROMPT\tID")
+	fmt.Fprintln(tw, "ENDED\tSOURCE\tPROJECT\tEVENTS\tMODELS\tTITLE / FIRST PROMPT\tID")
 	for _, r := range rows {
 		title := r.Title
 		if title == "" {
 			title = r.FirstPrompt
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n", day(r.EndedAt), hostSource(r.Host, r.Source, r.Kind), filepath.Base(r.Project), r.Events, oneLine(title, 60), r.ID)
+		title = oneLine(title, 60)
+		if r.LastPrompt != "" && r.LastPrompt != r.FirstPrompt {
+			title += " → " + oneLine(r.LastPrompt, 60)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n", day(r.EndedAt), hostSource(r.Host, r.Source, r.Kind), filepath.Base(r.Project), r.Events, oneLine(strings.Join(r.Models, ","), 30), title, r.ID)
 	}
 	return tw.Flush()
 }
