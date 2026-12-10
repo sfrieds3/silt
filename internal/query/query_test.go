@@ -268,6 +268,46 @@ func TestGrep(t *testing.T) {
 	}
 }
 
+// A hit's snippet is wide enough to carry an answer that sits well past the old
+// 24-token window, and it names the tool that produced the event.
+func TestSearchSnippetIsWideAndNamesTool(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	src := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// "needle" is token 0; the marker is token 30, outside a 24-token window but
+	// inside the 48-token one.
+	text := "needle " + strings.Repeat("filler ", 28) + "ZX-4711 " + strings.Repeat("tail ", 10)
+	body := line(`{"type":"session","id":"sess-snip","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app"}`) +
+		line(`{"type":"message","id":"m1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":[{"type":"text","text":"find the needle"}]}}`) +
+		line(`{"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"bash","arguments":{"command":"grep -r needle ."}}]}}`) +
+		line(`{"type":"message","id":"m3","timestamp":"2026-01-02T03:04:08.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"bash","content":[{"type":"text","text":"`+text+`"}]}}`)
+	if err := os.WriteFile(filepath.Join(src, "snip.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &config.Config{Host: "box", Index: filepath.Join(root, "index.db"),
+		Sources: []config.Source{{Name: "pi", Adapter: "pi", Root: src, Include: []string{"*.jsonl"}}}}
+	index(t, c)
+	q := ro(t, c)
+
+	hits, err := q.Search(ctx, "needle", query.SearchOpts{Filter: query.Filter{Tool: "bash"}, Role: "tool"})
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("search %v %+v", err, hits)
+	}
+	h := hits[0]
+	if !strings.Contains(h.Snippet, "ZX-4711") {
+		t.Fatalf("marker past the narrow window missing from snippet: %q", h.Snippet)
+	}
+	if !strings.HasPrefix(h.Snippet, "[bash]") {
+		t.Fatalf("snippet does not name the tool: %q", h.Snippet)
+	}
+	if !strings.Contains(h.Snippet, "«needle»") {
+		t.Fatalf("match not marked: %q", h.Snippet)
+	}
+}
+
 // Search populates bm25 scores before reranking; Grep leaves Score zero.
 func TestSearchRanksByBM25Score(t *testing.T) {
 	ctx := context.Background()
