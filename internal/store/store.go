@@ -19,7 +19,7 @@ import (
 	"github.com/sfrieds3/silt/internal/transcript"
 )
 
-const schemaVersion = 3
+const schemaVersion = 4
 
 // Version is the running binary's version, set by main. It is recorded in the index so a
 // read-only open can tell when the index was written by a different silt build.
@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   branch TEXT,
   title TEXT,
   first_prompt TEXT,
+  last_prompt TEXT,       -- most recent user message, so a session row identifies itself
   started_at TEXT,
   ended_at TEXT,
   models TEXT,

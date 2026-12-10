@@ -667,3 +667,40 @@ func TestPruneOldSessions(t *testing.T) {
 		t.Fatal("missing older-than should fail")
 	}
 }
+
+// TestSessionRowsCarryModelsAndLastPrompt checks that a session row identifies itself:
+// the models it ran and the last thing the user asked, both in the Go row and in SQL.
+func TestSessionRowsCarryModelsAndLastPrompt(t *testing.T) {
+	ctx := context.Background()
+	c, src, _ := setup(t)
+	body := line(`{"type":"session","id":"sess-a","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app"}`) +
+		line(`{"type":"message","id":"m1","timestamp":"2026-01-02T03:04:06.000Z","message":{"role":"user","content":[{"type":"text","text":"explore the widget"}]}}`) +
+		line(`{"type":"message","id":"m2","timestamp":"2026-01-02T03:04:07.000Z","message":{"role":"assistant","model":"demo-model","content":[{"type":"text","text":"found it"}]}}`) +
+		line(`{"type":"message","id":"m3","timestamp":"2026-01-02T03:04:08.000Z","message":{"role":"user","content":[{"type":"text","text":"now rename the widget to gadget"}]}}`) +
+		line(`{"type":"message","id":"m4","timestamp":"2026-01-02T03:04:09.000Z","message":{"role":"assistant","model":"demo-model-2","content":[{"type":"text","text":"renamed"}]}}`)
+	if err := os.WriteFile(filepath.Join(src, "a.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index(t, c)
+	q := ro(t, c)
+
+	rows, err := q.Sessions(ctx, query.Filter{Session: "sess-a"}, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("sessions %v %+v", err, rows)
+	}
+	r := rows[0]
+	if r.FirstPrompt != "explore the widget" || r.LastPrompt != "now rename the widget to gadget" {
+		t.Fatalf("prompts: first=%q last=%q", r.FirstPrompt, r.LastPrompt)
+	}
+	if strings.Join(r.Models, ",") != "demo-model,demo-model-2" {
+		t.Fatalf("models = %v", r.Models)
+	}
+
+	res, err := q.SQL(ctx, `SELECT models, last_prompt FROM sessions WHERE native_id='sess-a'`, 10)
+	if err != nil || len(res.Rows) != 1 {
+		t.Fatalf("sql %v %+v", err, res)
+	}
+	if res.Rows[0][0] != "demo-model,demo-model-2" || res.Rows[0][1] != "now rename the widget to gadget" {
+		t.Fatalf("sql row = %v", res.Rows[0])
+	}
+}

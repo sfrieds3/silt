@@ -32,7 +32,7 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | --- | --- |
 | `silt index [--force] [--dry-run]` | Incrementally index configured sources. Only files whose size or mtime changed are re-parsed; deleted transcripts are dropped. `--dry-run` reports what would be re-indexed or removed without writing, which is useful before `--force` or after changing include/exclude rules. |
 | `silt sync [--remote NAME] [--dry-run] [--verbose] [--json]` | Rsync transcripts from `[[remote]]` hosts into the local mirror, then index. |
-| `silt sessions [filters] [-n N]` | List sessions newest first, with title, first prompt, project, and event count. |
+| `silt sessions [filters] [-n N]` | List sessions newest first, with title, first and last prompt, models, project, and event count. |
 | `silt projects [filters] [-n N]` | Summarize sessions by project: session count, event total, and last activity, newest first. |
 | `silt branches [filters] [-n N]` | Summarize sessions by project and branch the same way. Sessions without a branch are omitted. |
 | `silt tree SESSION` | Show a session's parent and its subagent/side children as a tree, so a large run can be understood before reading any of it. |
@@ -128,7 +128,7 @@ An explicit root that doesn't exist on the remote is an error, not a skip. `silt
 
 - **The log is the memory.** Transcripts are append-only. silt stores a flattened, truncated, redacted `text` per event for search, plus the byte offset and length of the original line so `read --raw` can return it verbatim.
 - **Closed-loop retrieval.** The agent decides what to search, reads around hits, and refines. Nothing is extracted or summarized at ingest time.
-- **Information scent.** Session titles (Pi auto-names, Claude AI titles), first prompts, branches, and projects come with every hit and every session row, so the agent can usually pick the right session in one hop.
+- **Information scent.** Session titles (Pi auto-names, Claude AI titles), first and last prompts, models, branches, and projects come with every hit and every session row, so the agent can usually pick the right session in one hop.
 - **Event `seq` is the line number in the transcript.** It stays stable as files grow, so search hits and `read --around` stay valid across re-indexes.
 
 ## Development
