@@ -275,9 +275,11 @@ func TestSearchRanksByBM25Score(t *testing.T) {
 	index(t, c)
 	q := ro(t, c)
 
+	// Adjacent hits from one session collapse, so a single session can yield a
+	// single hit; the point here is that ranked hits carry their bm25 score.
 	hits, err := q.Search(ctx, "parser", query.SearchOpts{Limit: 20})
-	if err != nil || len(hits) < 2 {
-		t.Fatalf("want several hits to compare ranks: %v %+v", err, hits)
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("want hits to compare ranks: %v %+v", err, hits)
 	}
 	for _, h := range hits {
 		if h.Score == 0 {
@@ -293,6 +295,62 @@ func TestSearchRanksByBM25Score(t *testing.T) {
 		if h.Score != 0 {
 			t.Fatalf("grep should leave Score zero, got %v", h.Score)
 		}
+	}
+}
+
+// Search collapses near-duplicate hits from one session (adjacent seqs or an
+// identical snippet) into the strongest one and counts them, but never merges
+// hits from different sessions.
+func TestSearchDedupesNearDuplicateHits(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	src := filepath.Join(root, "sessions")
+	if err := os.MkdirAll(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	msg := func(id, role, text string) string {
+		return line(`{"type":"message","id":"` + id + `","timestamp":"2026-01-02T03:04:0` + id[1:] + `.000Z","message":{"role":"` + role + `","content":[{"type":"text","text":"` + text + `"}]}}`)
+	}
+	chatty := line(`{"type":"session","id":"sess-chatty","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/demo-app"}`) +
+		msg("m1", "user", "retry the parser read") +
+		msg("m2", "assistant", "retry the parser read") + // adjacent seq
+		msg("m3", "assistant", "retrying parser read once more") + // adjacent to m2
+		msg("m4", "user", "thanks") + // gap: not a hit
+		msg("m5", "assistant", "retry the parser read") // identical snippet, far seq
+	other := line(`{"type":"session","id":"sess-other","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/work/other"}`) +
+		msg("n1", "user", "retry the parser read")
+	for name, body := range map[string]string{"chatty.jsonl": chatty, "other.jsonl": other} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := &config.Config{Host: "box", Index: filepath.Join(root, "index.db"),
+		Sources: []config.Source{{Name: "pi", Adapter: "pi", Root: src, Include: []string{"*.jsonl"}}}}
+	index(t, c)
+	q := ro(t, c)
+
+	hits, err := q.Search(ctx, "retry", query.SearchOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 2 {
+		t.Fatalf("want one hit per session, got %d: %+v", len(hits), hits)
+	}
+	bySession := map[string]query.Hit{}
+	for _, h := range hits {
+		bySession[h.Session] = h
+	}
+	chattyHit, ok := bySession["box/pi/sess-chatty"]
+	if !ok || chattyHit.Duplicates != 3 {
+		t.Fatalf("chatty session should collapse 4 hits into 1 with duplicates=3: %+v", hits)
+	}
+	if otherHit := bySession["box/pi/sess-other"]; otherHit.Duplicates != 0 {
+		t.Fatalf("same snippet in another session must not collapse: %+v", otherHit)
+	}
+
+	// The field stays out of the JSON when nothing collapsed.
+	if h, _ := q.Search(ctx, "thanks", query.SearchOpts{}); len(h) != 1 || h[0].Duplicates != 0 {
+		t.Fatalf("single hit should carry no duplicates: %+v", h)
 	}
 }
 

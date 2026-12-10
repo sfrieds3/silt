@@ -795,7 +795,11 @@ func cmdSearch(ctx context.Context, args []string, out io.Writer) error {
 		return orJSON(out, hits, err)
 	}
 	for _, h := range hits {
-		fmt.Fprintf(out, "%s  %s #%d  %s%s\n    %s\n", day(h.TS), h.Session, h.Seq, h.Role, toolSuffix(h.Tool), oneLine(h.Snippet, 220))
+		more := ""
+		if h.Duplicates > 0 {
+			more = fmt.Sprintf(" (+%d more)", h.Duplicates)
+		}
+		fmt.Fprintf(out, "%s  %s #%d  %s%s%s\n    %s\n", day(h.TS), h.Session, h.Seq, h.Role, toolSuffix(h.Tool), more, oneLine(h.Snippet, 220))
 	}
 	if len(hits) == 0 {
 		fmt.Fprintln(out, "no matches")

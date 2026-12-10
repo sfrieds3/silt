@@ -307,6 +307,9 @@ type Hit struct {
 	Project string `json:"project,omitempty"`
 	// Score is the final relevance score for Search; Grep leaves it zero.
 	Score float64 `json:"score,omitempty"`
+	// Duplicates is how many near-duplicate hits Search collapsed into this one:
+	// same session with an adjacent seq or an identical snippet.
+	Duplicates int `json:"duplicates,omitempty"`
 	// Context inlines nearby events when Search or Grep is called with Context > 0.
 	Context []ContextEvent `json:"context,omitempty"`
 }
@@ -428,10 +431,48 @@ func rankHits(hits []Hit, limit int, now time.Time) []Hit {
 		}
 	}
 	sortHits(hits)
+	hits = dedupeHits(hits)
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
 	return hits
+}
+
+// dedupeHits collapses near-duplicate hits, in ranked order, into the strongest
+// one and records how many it absorbed. Two hits are near-duplicates when they
+// come from the same session and their seqs are adjacent (a transcript region
+// usually answers one thing) or their snippets are identical (the same output
+// repeated). Groups grow transitively, so seqs 5, 6, 7 become one hit. Hits from
+// different sessions never collapse: their repeated text is separate evidence.
+func dedupeHits(hits []Hit) []Hit {
+	type group struct {
+		minSeq, maxSeq int
+		snippets       map[string]struct{}
+		out            int // index in out of the hit that represents the group
+	}
+	var out []Hit
+	bySession := map[string][]*group{}
+	for _, h := range hits {
+		var match *group
+		for _, g := range bySession[h.Session] {
+			_, same := g.snippets[h.Snippet]
+			if (same && h.Snippet != "") || (h.Seq >= g.minSeq-1 && h.Seq <= g.maxSeq+1) {
+				match = g
+				break
+			}
+		}
+		if match != nil {
+			out[match.out].Duplicates++
+			match.minSeq = min(match.minSeq, h.Seq)
+			match.maxSeq = max(match.maxSeq, h.Seq)
+			match.snippets[h.Snippet] = struct{}{}
+			continue
+		}
+		g := &group{minSeq: h.Seq, maxSeq: h.Seq, snippets: map[string]struct{}{h.Snippet: {}}, out: len(out)}
+		bySession[h.Session] = append(bySession[h.Session], g)
+		out = append(out, h)
+	}
+	return out
 }
 
 func roleBoost(role string) float64 {
