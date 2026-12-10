@@ -209,7 +209,39 @@ func result(v any, err error) (*mcp.CallToolResult, any, error) {
 }
 
 func errResult(err error) *mcp.CallToolResult {
-	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("error: %v", err)}}}
+	text := fmt.Sprintf("error: %v", err)
+	if h := hint(err); h != "" {
+		text += "\nhint: " + h
+	}
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+}
+
+// hint returns a concrete next step for a tool error, or "" when the error is
+// already self-explanatory. It is appended to the error result so an agent can
+// recover in one call instead of guessing at what went wrong.
+func hint(err error) string {
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "fts5:"):
+		return `retry with raw_fts=false to quote each term, or fix the FTS5 expression: "exact phrase", a OR b, NEAR(a b, 10), pref*`
+	case strings.Contains(msg, "no such table"), strings.Contains(msg, "no such column"):
+		return "check the name against the schema in silt_sql's description; if the index was built by an older silt, run `silt index` to rebuild it"
+	case strings.Contains(msg, "ambiguous"), strings.Contains(msg, "no session matches"):
+		return "list sessions with silt_sql: SELECT id, title, project FROM sessions ORDER BY ended_at DESC LIMIT 20"
+	case strings.Contains(msg, "only select/with/explain"):
+		return "silt_sql runs one read-only statement; see its description for the schema and recipes"
+	case strings.Contains(msg, "bad pattern"):
+		return "use Go RE2 syntax (no backreferences or lookaround), e.g. 'panic|deadlock'"
+	case strings.Contains(msg, "empty query"):
+		return "pass at least one word, or set raw_fts=true to use FTS5 syntax"
+	case strings.Contains(msg, "empty pattern"):
+		return "pass a Go regular expression, e.g. 'panic|deadlock'"
+	case strings.Contains(msg, "deadline exceeded"), strings.Contains(msg, "timeout"):
+		return "narrow the query: add filters or a LIMIT, or split it into smaller statements"
+	case strings.Contains(msg, "database is locked"), strings.Contains(msg, "another silt process is indexing"):
+		return "another silt process is indexing; retry in a moment"
+	}
+	return ""
 }
 
 // Run serves over stdio until the client disconnects.
