@@ -1,6 +1,7 @@
 package query
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -82,5 +83,44 @@ func TestDedupeHitsKeepsDistinctNeighbours(t *testing.T) {
 	}
 	if got := dedupeHits(hits); len(got) != 2 || got[0].Duplicates != 0 || got[1].Duplicates != 0 {
 		t.Fatalf("distinct hits collapsed: %+v", got)
+	}
+}
+
+// The breakdown must name every signal and add up to the final score, so a
+// caller can verify a rank instead of trusting it.
+func TestRankHitsBreakdown(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	recent := "2026-12-08T11:00:00Z"
+	hits := []Hit{
+		{Session: "s", Seq: 1, Role: "user", Kind: "message", TS: recent, Score: -2.0},
+		{Session: "s", Seq: 10, Role: "tool", Kind: "tool_result", Tool: "bash", TS: recent, Score: -1.0},
+		{Session: "s", Seq: 20, Role: "assistant", Kind: "tool_call", Tool: "edit", TS: recent, Score: -3.0},
+	}
+	got := rankHits(hits, 10, now)
+	bySeq := map[int]Hit{}
+	for _, h := range got {
+		if h.Breakdown == nil {
+			t.Fatalf("seq %d: no breakdown", h.Seq)
+		}
+		b := *h.Breakdown
+		if sum := -b.BM25 + b.Role + b.Tool + b.Recency + b.Session; math.Abs(sum-h.Score) > 1e-9 {
+			t.Errorf("seq %d: breakdown sums to %v, score is %v (%+v)", h.Seq, sum, h.Score, b)
+		}
+		bySeq[h.Seq] = h
+	}
+	want := map[int]struct{ role, tool, session float64 }{
+		1:  {roleUserBoost, 0, -sessionRepeatPenalty},
+		10: {roleToolPenalty, 0, -2 * sessionRepeatPenalty},
+		20: {roleAssistantBoost, editToolBoost, 0},
+	}
+	raw := map[int]float64{1: -2.0, 10: -1.0, 20: -3.0}
+	for seq, w := range want {
+		b := bySeq[seq].Breakdown
+		if b.Role != w.role || b.Tool != w.tool || b.Session != w.session {
+			t.Errorf("seq %d breakdown = role %v tool %v session %v, want %v/%v/%v", seq, b.Role, b.Tool, b.Session, w.role, w.tool, w.session)
+		}
+		if b.BM25 != raw[seq] {
+			t.Errorf("seq %d bm25 = %v, want raw score %v", seq, b.BM25, raw[seq])
+		}
 	}
 }

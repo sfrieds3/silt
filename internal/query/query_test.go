@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -285,6 +286,13 @@ func TestSearchRanksByBM25Score(t *testing.T) {
 		if h.Score == 0 {
 			t.Fatalf("search did not populate bm25 scores: %+v", h)
 		}
+		if h.Breakdown == nil {
+			t.Fatalf("search did not populate a breakdown: %+v", h)
+		}
+		b := *h.Breakdown
+		if sum := -b.BM25 + b.Role + b.Tool + b.Recency + b.Session; math.Abs(sum-h.Score) > 1e-9 {
+			t.Errorf("breakdown %+v does not sum to score %v", b, h.Score)
+		}
 	}
 
 	grep, err := q.Grep(ctx, `parser`, query.GrepOpts{})
@@ -294,6 +302,9 @@ func TestSearchRanksByBM25Score(t *testing.T) {
 	for _, h := range grep {
 		if h.Score != 0 {
 			t.Fatalf("grep should leave Score zero, got %v", h.Score)
+		}
+		if h.Breakdown != nil {
+			t.Fatalf("grep should leave Breakdown nil, got %+v", h.Breakdown)
 		}
 	}
 }
