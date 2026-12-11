@@ -50,6 +50,7 @@ Usage:
   silt prune --older-than 90d [filters] [--mirror] [--dry-run]
                                           drop old sessions from the index (optionally mirrored files)
   silt config [init|path|show]             manage ~/.config/silt/config.toml
+  silt completion zsh                      print the Zsh completion script
   silt version
 
 Filters: --project DIR|all|. (default all)  --host H  --source S  --kind main|subagent|side
@@ -127,6 +128,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return cmdMCP(ctx, rest)
 	case "config":
 		return cmdConfig(rest, out)
+	case "completion":
+		return cmdCompletion(rest, out)
 	}
 	return fmt.Errorf("unknown command %q (see silt --help)", cmd)
 }

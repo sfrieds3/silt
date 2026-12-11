@@ -26,6 +26,23 @@ silt search "flaky parser test"
 
 It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is needed. Each release attaches binaries for Linux and macOS (amd64 and arm64), so another machine can fetch one with `gh release download -R sfrieds3/silt -p 'silt_linux_amd64.tar.gz'`. From a checkout, `just link` installs the binary and links the agent skill into `~/.agents/skills` and `~/.claude/skills`.
 
+### Zsh completion
+
+After Zsh initializes completion with `compinit`, enable it for the current session:
+
+```zsh
+source <(silt completion zsh)
+```
+
+To load it automatically without running `silt` at each shell startup, save the completion file instead:
+
+```zsh
+mkdir -p ~/.zsh/completions
+silt completion zsh > ~/.zsh/completions/_silt
+```
+
+Add `fpath=(~/.zsh/completions $fpath)` to `~/.zshrc` **before** your existing `compinit` call (or before your shell framework initializes completion). If you don't already initialize completion, add `autoload -Uz compinit && compinit` after that line. Start a new Zsh session and press Tab after `silt ` or `silt search --`. Regenerate `_silt` after upgrading silt to pick up new commands and flags.
+
 ## Commands
 
 | Command | What it does |
@@ -47,6 +64,7 @@ It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is nee
 | `silt prune --older-than 90d [filters] [--mirror] [--dry-run]` | Drop old sessions from the index, with the usual `--project`/`--host`/`--source`/`--kind` filters. The index is a cache, so source transcripts stay; `--mirror` also deletes the matching mirrored files, and `--dry-run` only reports what would go. |
 | `silt mcp [--refresh] [--refresh-interval DUR]` | MCP server on stdio with `silt_search`, `silt_grep`, `silt_sql`, and `silt_stats`, plus the `search-read-refine` and `session-recap` prompts and the `silt://sessions` resources. `silt_sql` includes recipes for browsing sessions and reading a session window in `silt schema`. `--refresh` re-indexes incrementally before tool calls, throttled by `refresh_interval` (config, default `30s`; `--refresh-interval` overrides it, `0s` re-indexes every call). |
 | `silt config [init\|path\|show]` | Write an example config, print its path, or show the resolved sources. |
+| `silt completion zsh` | Print the Zsh completion script. |
 
 **Filters:** `--project DIR|.|all` (linked worktrees under `<repo>/.worktrees/` fold into the repo), `--host`, `--source`, `--kind main|subagent|side`, `--tool`, `--model`, `--branch`, `--cwd`, `--since 7d|2026-01-31`, `--until`, `--session`, `--exclude-session`. Add `--json` to any query command for machine-readable output.
 

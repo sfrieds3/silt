@@ -1,0 +1,110 @@
+#compdef silt
+
+_silt() {
+  local -a subcommands help common scope filters limit search window specs
+  subcommands=(
+    'index:refresh the transcript index'
+    'sync:mirror remote transcripts and refresh the index'
+    'sessions:list sessions'
+    'ls:alias for sessions'
+    'projects:summarize sessions by project'
+    'branches:summarize sessions by branch'
+    'search:search event text'
+    's:alias for search'
+    'grep:search event text with a regular expression'
+    'g:alias for grep'
+    'tree:show the session tree'
+    'read:read a session window'
+    'show:alias for read'
+    'resume:print the command to reopen a session'
+    'export:export a session digest'
+    'sql:run a read-only SQL query'
+    'query:alias for sql'
+    'schema:print the SQL schema'
+    'stats:summarize the index'
+    'doctor:check index and configuration health'
+    'prune:drop old sessions from the index'
+    'config:manage the configuration'
+    'mcp:start the MCP server'
+    'completion:print a shell completion script'
+    'version:print the version'
+    '--version:print the version'
+    'help:show help'
+    '-h:show help'
+    '--help:show help'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe -t commands 'silt command' subcommands
+    return
+  fi
+
+  help=('(-h --help)'{-h,--help}'[show command help]')
+  common=(
+    "${help[@]}"
+    '--config=[config file]:file:_files'
+    '--index=[index database path]:file:_files'
+    '--json[JSON output]'
+  )
+  scope=(
+    '--project=[project directory or all]:directory:_directories'
+    '--host=[host label]:host:'
+    '--source=[source name]:source:'
+    '--kind=[session kind]:kind:(main subagent side)'
+  )
+  filters=(
+    "${scope[@]}"
+    '--tool=[event tool]:tool:'
+    '--model=[model ID]:model:'
+    '--branch=[git branch]:branch:'
+    '--cwd=[working directory]:directory:_directories'
+    '--since=[earliest date or relative age]:date or age:'
+    '--until=[latest date or relative age]:date or age:'
+    '--session=[session ID]:session:'
+    '--exclude-session=[session ID to omit]:session:'
+  )
+  limit=('-n=[result limit]:count:')
+  search=(
+    "${filters[@]}" "${limit[@]}"
+    '--role=[event role]:role:(user assistant tool system)'
+    '--context=[events around each match]:count:'
+  )
+  window=(
+    '--around=[center on an event sequence number]:sequence:'
+    '-C=[events around the center]:count:'
+    '--from=[start sequence number]:sequence:'
+    '--to=[end sequence number]:sequence:'
+    '--max-bytes=[output byte limit]:bytes:'
+    '1:session ID:'
+  )
+
+  case $words[2] in
+    index) specs=('--force[re-parse every file]' '--dry-run[report changes without writing]' '--quiet[suppress progress]') ;;
+    sync) specs=('--remote=[select a remote]:remote:' '--dry-run[report what rsync would copy]' '--no-index[skip indexing]' '--verbose[show rsync details]') ;;
+    sessions|ls|projects|branches) specs=("${filters[@]}" "${limit[@]}") ;;
+    search|s) specs=("${search[@]}" '--fts[use raw FTS5 syntax]' '*:search query:') ;;
+    grep|g) specs=("${search[@]}" '*:regular expression:') ;;
+    tree|resume) specs=('1:session ID:') ;;
+    read|show) specs=("${window[@]}" '--raw[include raw JSON lines]') ;;
+    export) specs=("${window[@]}" '--format=[output format]:format:(md)') ;;
+    sql|query) specs=("${limit[@]}" '*:SQL query:') ;;
+    prune) specs=("${scope[@]}" '--older-than=[age or date cutoff]:date or age:' '--mirror[also remove mirrored transcript files]' '--dry-run[report what would be pruned]') ;;
+    mcp) specs=('--refresh[refresh the index before tool calls]' '--refresh-interval=[override the refresh interval]:duration:') ;;
+    stats|doctor) ;;
+    config) common=(); specs=('1:config action:(init path show)') ;;
+    completion) common=(); specs=("${help[@]}" '1:shell:(zsh)') ;;
+    *) return 1 ;;
+  esac
+
+  # Make the subcommand word the command name for _arguments.
+  shift words
+  (( CURRENT-- ))
+  _arguments -S "${common[@]}" "${specs[@]}"
+}
+
+# Run on first autoload via fpath; register when sourced after compinit.
+if [[ ${funcstack[1]} == _silt ]]; then
+  _silt "$@"
+elif (( $+functions[compdef] )); then
+  compdef _silt silt
+fi
