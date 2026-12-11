@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/sfrieds3/silt/compare/v0.8.0...v0.9.0) (2026-12-11)
+
+
+### Features
+
+* **mcp:** append next-step hints to common tool errors ([#90](https://github.com/sfrieds3/silt/issues/90)) ([b6a4ffd](https://github.com/sfrieds3/silt/commit/b6a4ffd3235694e5e200d5f07af249e548f3fbb3))
+* **query:** show a per-hit ranking breakdown in search output ([#91](https://github.com/sfrieds3/silt/issues/91)) ([52c33c0](https://github.com/sfrieds3/silt/commit/52c33c0a55655038ae5a05ddc2aeb9faf752efe5))
+
 ## [0.8.0](https://github.com/sfrieds3/silt/compare/v0.7.0...v0.8.0) (2026-12-10)
 
 
