@@ -334,6 +334,10 @@ type SearchOpts struct {
 	Raw     bool   `json:"raw_fts,omitempty" jsonschema:"treat query as raw FTS5 syntax (AND/OR/NOT, NEAR, \"phrases\", prefix*); default quotes each word"`
 }
 
+// snippetTokens is the FTS5 snippet window, in tokens. It is deliberately wide:
+// one hit should carry enough surrounding text to answer without a follow-up read.
+const snippetTokens = 48
+
 // Search runs FTS5 over event text, then reranks the bm25 candidates with role,
 // tool, recency, and session-diversity signals.
 func (q Q) Search(ctx context.Context, text string, o SearchOpts) ([]Hit, error) {
@@ -374,8 +378,8 @@ func (q Q) search(ctx context.Context, match string, o SearchOpts) ([]Hit, error
 	// Reranking needs more than the requested page: a boosted hit may start just
 	// outside the bm25 top N.
 	candidates := clamp(limit*20, 200, 2000)
-	sqlq := `SELECT e.session_id, e.seq, coalesce(e.ts, s.ended_at, s.started_at, ''), e.kind, coalesce(e.role,''), coalesce(e.tool,''),
-		snippet(events_fts, 0, '«', '»', ' … ', 24), coalesce(s.title,''), coalesce(s.project,''), bm25(events_fts) AS score
+	sqlq := fmt.Sprintf(`SELECT e.session_id, e.seq, coalesce(e.ts, s.ended_at, s.started_at, ''), e.kind, coalesce(e.role,''), coalesce(e.tool,''),
+		snippet(events_fts, 0, '«', '»', ' … ', %d), coalesce(s.title,''), coalesce(s.project,''), bm25(events_fts) AS score`, snippetTokens) + `
 		FROM events_fts JOIN events e ON e.rowid = events_fts.rowid JOIN sessions s ON s.id = e.session_id
 		WHERE events_fts MATCH ?` + strings.Replace(where, " WHERE ", " AND ", 1) + ` ORDER BY score LIMIT ?`
 	args = append([]any{match}, args...)
@@ -392,6 +396,11 @@ func (q Q) search(ctx context.Context, match string, o SearchOpts) ([]Hit, error
 			return nil, err
 		}
 		h.Snippet = strings.Join(strings.Fields(h.Snippet), " ")
+		// Name the tool that produced the event unless the text already does, so a
+		// hit is self-describing without a follow-up read.
+		if h.Tool != "" && !strings.Contains(h.Snippet, h.Tool) {
+			h.Snippet = "[" + h.Tool + "] " + h.Snippet
+		}
 		out = append(out, h)
 	}
 	if err := rows.Err(); err != nil {
@@ -986,7 +995,7 @@ const Schema = `Tables (SQLite, read-only):
          kind 'message|tool_call|tool_result|summary|task|note', role 'user|assistant|tool|system',
          tool, text 'flattened, truncated, secrets redacted')
   events_fts(text, tool) FTS5, porter stemming; join events_fts.rowid = events.rowid;
-         use: WHERE events_fts MATCH 'term*' ; rank with bm25(events_fts); snippet(events_fts,0,'«','»','…',24)
+         use: WHERE events_fts MATCH 'term*' ; rank with bm25(events_fts); snippet(events_fts,0,'«','»','…',48)
 Views (read-only, pre-joined to session metadata):
   v_user_messages / v_assistant_messages(session_id, seq, ts, text, project, branch, kind, title, cwd, ended_at)
   v_tool_calls(session_id, seq, ts, tool, call, project, branch, kind, title, cwd, ended_at)
