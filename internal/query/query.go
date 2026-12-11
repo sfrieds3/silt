@@ -310,8 +310,22 @@ type Hit struct {
 	// Duplicates is how many near-duplicate hits Search collapsed into this one:
 	// same session with an adjacent seq or an identical snippet.
 	Duplicates int `json:"duplicates,omitempty"`
+	// Breakdown explains Score for Search hits; Grep leaves it nil.
+	Breakdown *ScoreBreakdown `json:"breakdown,omitempty"`
 	// Context inlines nearby events when Search or Grep is called with Context > 0.
 	Context []ContextEvent `json:"context,omitempty"`
+}
+
+// ScoreBreakdown explains why a search hit ranks where it does: the raw bm25
+// relevance plus each rerank signal's contribution, in the same units as Score.
+// The final score is -BM25 + Role + Tool + Recency + Session, so a caller can
+// check the arithmetic instead of trusting an opaque number.
+type ScoreBreakdown struct {
+	BM25    float64 `json:"bm25"`    // raw FTS5 bm25; more negative is more relevant
+	Role    float64 `json:"role"`    // user/assistant favored, tool output penalized
+	Tool    float64 `json:"tool"`    // edits and tool calls favored
+	Recency float64 `json:"recency"` // newer events nudged up, decaying with age
+	Session float64 `json:"session"` // repeat-session penalty, always <= 0
 }
 
 // ContextEvent is one event inlined around a hit, with Hit marking the matching event.
@@ -425,18 +439,27 @@ const (
 // rankHits turns bm25 candidates into the final page. Boosts favor prompts and
 // edits over repeated tool output, nudge newer events up, and mildly penalize
 // several hits from one session so a single chatty session cannot fill the page.
+// Each hit keeps a Breakdown of the bm25 base and every signal's contribution.
 func rankHits(hits []Hit, limit int, now time.Time) []Hit {
 	for i := range hits {
 		h := &hits[i]
-		score := -h.Score + roleBoost(h.Role) + toolBoost(h.Kind, h.Tool) + recencyBoost(h.TS, now)
-		h.Score = score
+		b := &ScoreBreakdown{
+			BM25:    h.Score,
+			Role:    roleBoost(h.Role),
+			Tool:    toolBoost(h.Kind, h.Tool),
+			Recency: recencyBoost(h.TS, now),
+		}
+		h.Score = -b.BM25 + b.Role + b.Tool + b.Recency
+		h.Breakdown = b
 	}
 	sortHits(hits)
 	counts := map[string]int{}
 	for i := range hits {
 		counts[hits[i].Session]++
 		if n := counts[hits[i].Session]; n > 1 {
-			hits[i].Score -= sessionRepeatPenalty * float64(n-1)
+			penalty := sessionRepeatPenalty * float64(n-1)
+			hits[i].Score -= penalty
+			hits[i].Breakdown.Session -= penalty
 		}
 	}
 	sortHits(hits)
@@ -482,6 +505,12 @@ func dedupeHits(hits []Hit) []Hit {
 		out = append(out, h)
 	}
 	return out
+}
+
+// Why renders the breakdown as one compact line for text output.
+func (b ScoreBreakdown) Why() string {
+	return fmt.Sprintf("bm25 %+.3f · role %+.2f · tool %+.2f · recency %+.3f · session %+.2f",
+		b.BM25, b.Role, b.Tool, b.Recency, b.Session)
 }
 
 func roleBoost(role string) float64 {

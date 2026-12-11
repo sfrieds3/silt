@@ -800,6 +800,9 @@ func cmdSearch(ctx context.Context, args []string, out io.Writer) error {
 			more = fmt.Sprintf(" (+%d more)", h.Duplicates)
 		}
 		fmt.Fprintf(out, "%s  %s #%d  %s%s%s\n    %s\n", day(h.TS), h.Session, h.Seq, h.Role, toolSuffix(h.Tool), more, oneLine(h.Snippet, 220))
+		if h.Breakdown != nil {
+			fmt.Fprintf(out, "    score %.3f · %s\n", h.Score, h.Breakdown.Why())
+		}
 	}
 	if len(hits) == 0 {
 		fmt.Fprintln(out, "no matches")
