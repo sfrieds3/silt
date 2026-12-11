@@ -248,3 +248,49 @@ func TestPrompts(t *testing.T) {
 		t.Error("missing required argument should fail")
 	}
 }
+
+// TestToolErrorHints checks that common tool errors carry a concrete next step,
+// while errors that are already self-explanatory stay unchanged.
+func TestToolErrorHints(t *testing.T) {
+	ctx := context.Background()
+	cs := connect(t)
+	cases := []struct {
+		name string
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"fts syntax", "silt_search", map[string]any{"query": "parser AND (", "raw_fts": true}, "raw_fts=false"},
+		{"unknown table", "silt_sql", map[string]any{"sql": "SELECT * FROM nope"}, "silt index"},
+		{"write statement", "silt_sql", map[string]any{"sql": "DELETE FROM events"}, "read-only"},
+		{"unknown session", "silt_tree", map[string]any{"session": "nope"}, "SELECT id, title"},
+		{"bad regexp", "silt_grep", map[string]any{"pattern": "("}, "RE2"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: c.tool, Arguments: c.args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !res.IsError {
+				t.Fatalf("%s %v: expected a tool error, got %+v", c.tool, c.args, res)
+			}
+			txt := res.Content[0].(*mcp.TextContent).Text
+			if !strings.HasPrefix(txt, "error: ") {
+				t.Errorf("%s %v: error text should keep the original error first: %q", c.tool, c.args, txt)
+			}
+			if !strings.Contains(txt, "hint: ") || !strings.Contains(txt, c.want) {
+				t.Errorf("%s %v = %q, want a hint containing %q", c.tool, c.args, txt, c.want)
+			}
+		})
+	}
+
+	// A plain SQL syntax error has no matching hint: the text is the bare error.
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "silt_sql", Arguments: map[string]any{"sql": "SELECT 1 FROM"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if txt := res.Content[0].(*mcp.TextContent).Text; !res.IsError || strings.Contains(txt, "hint: ") {
+		t.Errorf("unhinted error = %q (isError=%v), want a bare error", txt, res.IsError)
+	}
+}
