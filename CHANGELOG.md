@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/sfrieds3/silt/compare/v0.9.0...v0.10.0) (2026-12-11)
+
+
+### Features
+
+* **cli:** add Zsh completion ([#94](https://github.com/sfrieds3/silt/issues/94)) ([1a18457](https://github.com/sfrieds3/silt/commit/1a1845767cb7f68ad6da47cbffcb7153e5452f3d))
+
 ## [0.9.0](https://github.com/sfrieds3/silt/compare/v0.8.0...v0.9.0) (2026-12-11)
 
 
