@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -306,6 +307,33 @@ func TestSearchSnippetIsWideAndNamesTool(t *testing.T) {
 	}
 	if !strings.Contains(h.Snippet, "«needle»") {
 		t.Fatalf("match not marked: %q", h.Snippet)
+	}
+}
+
+// Search and grep return a small page by default so a whole MCP result stays
+// under the client's output cap.
+func TestDefaultHitLimit(t *testing.T) {
+	ctx := context.Background()
+	c, src, _ := setup(t)
+	for i := range 12 {
+		writeSession(t, src, fmt.Sprintf("many-%d.jsonl", i), fmt.Sprintf("sess-many-%d", i), "/work/demo-app", "parser panic again", "parser guard added")
+	}
+	index(t, c)
+	q := ro(t, c)
+
+	hits, err := q.Search(ctx, "parser", query.SearchOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 10 {
+		t.Errorf("search default limit: got %d hits, want 10", len(hits))
+	}
+	grep, err := q.Grep(ctx, "parser", query.GrepOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grep) != 10 {
+		t.Errorf("grep default limit: got %d hits, want 10", len(grep))
 	}
 }
 

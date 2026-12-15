@@ -343,7 +343,7 @@ type ContextEvent struct {
 type SearchOpts struct {
 	Filter
 	Role    string `json:"role,omitempty" jsonschema:"only events with this role: user, assistant, tool, system"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"max hits (default 20, max 200)"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"max hits (default 10, max 200)"`
 	Context int    `json:"context,omitempty" jsonschema:"inline this many events before/after each hit (default 0; max 10)"`
 	Raw     bool   `json:"raw_fts,omitempty" jsonschema:"treat query as raw FTS5 syntax (AND/OR/NOT, NEAR, \"phrases\", prefix*); default quotes each word"`
 }
@@ -388,7 +388,7 @@ func (q Q) search(ctx context.Context, match string, o SearchOpts) ([]Hit, error
 		where += andOrWhere(where) + "e.tool = ?"
 		args = append(args, o.Tool)
 	}
-	limit := clamp(o.Limit, 20, 200)
+	limit := clamp(o.Limit, defaultHitLimit, 200)
 	// Reranking needs more than the requested page: a boosted hit may start just
 	// outside the bm25 top N.
 	candidates := clamp(limit*20, 200, 2000)
@@ -569,7 +569,7 @@ func sortHits(hits []Hit) {
 type GrepOpts struct {
 	Filter
 	Role    string `json:"role,omitempty" jsonschema:"only events with this role: user, assistant, tool, system"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"max hits (default 20, max 200)"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"max hits (default 10, max 200)"`
 	Context int    `json:"context,omitempty" jsonschema:"inline this many events before/after each hit (default 0; max 10)"`
 }
 
@@ -598,7 +598,7 @@ func (q Q) Grep(ctx context.Context, pattern string, o GrepOpts) ([]Hit, error) 
 		where += andOrWhere(where) + "e.tool = ?"
 		args = append(args, o.Tool)
 	}
-	limit := clamp(o.Limit, 20, 200)
+	limit := clamp(o.Limit, defaultHitLimit, 200)
 	rows, err := q.DB.QueryContext(ctx, `SELECT e.session_id, e.seq, coalesce(e.ts,''), e.kind, coalesce(e.role,''), coalesce(e.tool,''),
 		e.text, coalesce(s.title,''), coalesce(s.project,'')
 		FROM events e JOIN sessions s ON s.id = e.session_id`+where+` ORDER BY coalesce(e.ts,'') DESC, e.seq DESC`, args...)
@@ -1328,6 +1328,11 @@ func andOrWhere(where string) string {
 	}
 	return " AND "
 }
+
+// defaultHitLimit is how many search and grep hits a caller gets when it asks
+// for none. MCP clients cut oversized tool results mid-document, and refining a
+// query is cheap, so a small page beats a large one.
+const defaultHitLimit = 10
 
 func clamp(v, def, max int) int {
 	if v <= 0 {
