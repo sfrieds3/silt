@@ -121,6 +121,28 @@ func TestTools(t *testing.T) {
 	}
 }
 
+// An oversized result comes back as an actionable error, not JSON a client
+// would cut mid-document.
+func TestToolResultBudget(t *testing.T) {
+	ctx := context.Background()
+	cs := connect(t)
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "silt_sql", Arguments: map[string]any{
+		"sql": `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<50) SELECT hex(zeroblob(1000)) AS x FROM c`,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatalf("oversized result did not error: %+v", res)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	for _, want := range []string{"result too large", "narrow it"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error = %q, want it to mention %q", text, want)
+		}
+	}
+}
+
 func TestToolOutputIsCompact(t *testing.T) {
 	ctx := context.Background()
 	cs := connect(t)

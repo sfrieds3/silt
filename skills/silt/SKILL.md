@@ -14,9 +14,7 @@ description: Search past coding-agent sessions (Pi, Claude Code, Codex, other ma
 3. **Refine:** try other terms (error text, file names, tool names, branch names), or page through with `silt read <id> --from <seq>`.
 4. **Browse when you don't know the words:** `silt projects` / `silt branches` summarize where past work lives, then `silt sessions --project . --since 14d`.
 5. **Aggregate with SQL:** `silt schema`, then `silt sql "SELECT …"` (read-only).
-4. **Browse when you don't know the words:** `silt sessions --project . --since 14d`.
-5. **Scope a big run:** `silt tree <session-id>` shows the parent and its subagent/side children before you read any of them.
-6. **Aggregate with SQL:** `silt schema`, then `silt sql "SELECT …"` (read-only).
+6. **Scope a big run:** `silt tree <session-id>` shows the parent and its subagent/side children before you read any of them.
 
 Found the session you want to continue? `silt resume <session-id>` prints the agent command that reopens it, with the cwd (and says so when the agent has no resume support).
 
@@ -38,6 +36,7 @@ ORDER BY e.ts DESC LIMIT 20;
 
 ## Notes
 
+- Keep results small: select only the columns you need and add a `LIMIT`; when a result is big, re-query narrower (fewer columns, a seq range) instead of pulling everything. Over MCP an oversized result is refused with `result too large` rather than silently cut.
 - Text is truncated and secrets are redacted. Use `silt read --raw`, or `raw(file, off, len)` in `silt sql`, for the verbatim transcript line.
 - Your own live session is indexed too. Pass `--exclude-session <your id>` if it adds noise.
 - If results look stale, run `silt index` (incremental, usually under a second).

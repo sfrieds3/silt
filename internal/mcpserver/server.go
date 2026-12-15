@@ -197,6 +197,12 @@ Read it with silt_sql (see its recipes; page with seq ranges, and use raw(file, 
 Stick to the transcript; do not fill gaps with guesses. If the session was truncated, say which seq ranges you read.`, session)
 }
 
+// maxResultBytes caps one tool result. MCP clients feed every result back to the
+// model and cut oversized ones mid-document (Pi keeps 50KB or 2000 lines), which
+// leaves the agent with JSON it cannot parse. Staying well under that cap means a
+// result arrives whole or as an error the agent can act on.
+const maxResultBytes = 24 << 10
+
 func result(v any, err error) (*mcp.CallToolResult, any, error) {
 	if err != nil {
 		return errResult(err), nil, nil
@@ -204,6 +210,9 @@ func result(v any, err error) (*mcp.CallToolResult, any, error) {
 	b, err := compactJSON(v)
 	if err != nil {
 		return errResult(err), nil, nil
+	}
+	if len(b) > maxResultBytes {
+		return errResult(fmt.Errorf("result too large: %d bytes (limit %d)", len(b), maxResultBytes)), nil, nil
 	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
 }
@@ -236,6 +245,8 @@ func hint(err error) string {
 		return "pass at least one word, or set raw_fts=true to use FTS5 syntax"
 	case strings.Contains(msg, "empty pattern"):
 		return "pass a Go regular expression, e.g. 'panic|deadlock'"
+	case strings.Contains(msg, "result too large"):
+		return "narrow it: select fewer columns, add a LIMIT or filters, lower context, or page with silt_sql seq ranges"
 	case strings.Contains(msg, "deadline exceeded"), strings.Contains(msg, "timeout"):
 		return "narrow the query: add filters or a LIMIT, or split it into smaller statements"
 	case strings.Contains(msg, "database is locked"), strings.Contains(msg, "another silt process is indexing"):
