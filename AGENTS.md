@@ -19,4 +19,4 @@ Silt is a Go CLI and MCP server that indexes coding-agent transcripts in SQLite/
 
 - `mise install` installs the pinned Go version. `just build` builds `bin/silt`.
 - Run `go test ./internal/<package>` for a focused check and `just check` for formatting, vet, race tests, and the CLI/MCP smoke test.
-- Use Conventional Commit titles for PRs; release-please uses the squash commit to determine release versions.
+- Use Conventional Commit titles for PRs; release-please uses the squash commit to determine release versions. `just hooks` enables the local commit-msg check.

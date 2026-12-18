@@ -155,6 +155,7 @@ An explicit root that doesn't exist on the remote is an error, not a skip. `silt
 mise install          # Go version pinned in mise.toml
 just check            # gofmt, vet, race tests, and scripts/smoke.sh, the same as CI
 just build            # ./bin/silt
+just hooks            # enable the commit-msg hook
 ```
 
-CI runs on every push and PR and also cross-compiles each release target with `CGO_ENABLED=0`. Releases come from [release-please](https://github.com/googleapis/release-please). PRs are squash-merged with a Conventional Commit title, release-please opens a release PR, and merging that PR tags `vX.Y.Z`, moves the `vX` and `vX.Y` tags, and attaches the binaries.
+CI runs on every push and PR and also cross-compiles each release target with `CGO_ENABLED=0`. Releases come from [release-please](https://github.com/googleapis/release-please). PRs are squash-merged with a Conventional Commit title, release-please opens a release PR, and merging that PR tags `vX.Y.Z`, moves the `vX` and `vX.Y` tags, and attaches the binaries. `just hooks` enables the local `commit-msg` check, and CI validates every commit in a pull request.

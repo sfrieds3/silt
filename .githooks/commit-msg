@@ -1,0 +1,4 @@
+#!/bin/sh
+# Validate the commit message. Enabled with: just hooks
+root=$(git rev-parse --show-toplevel)
+exec "$root/scripts/check-commit-msg.sh" "$1"
