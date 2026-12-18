@@ -36,3 +36,7 @@ link:
     ln -sfn "{{justfile_directory()}}/skills/silt" ~/.agents/skills/silt
     ln -sfn "{{justfile_directory()}}/skills/silt" ~/.claude/skills/silt
     @echo "installed $(go env GOPATH)/bin/silt; linked ~/.agents/skills/silt, ~/.claude/skills/silt"
+
+# Enable the repo's git hooks (conventional commit message check).
+hooks:
+    git config core.hooksPath .githooks

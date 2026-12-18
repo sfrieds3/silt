@@ -64,3 +64,16 @@ jobs:
       - uses: amannn/action-semantic-pull-request@v6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Every commit in a PR must be a conventional commit, not just the title.
+  commit-messages:
+    name: Conventional commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check commit messages
+        run: scripts/check-commit-msg.sh "${{ github.event.pull_request.base.sha }}..HEAD"
