@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/sfrieds3/silt/compare/v0.11.0...v0.11.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **cli:** correct the top-level help ([#100](https://github.com/sfrieds3/silt/issues/100)) ([879cc7b](https://github.com/sfrieds3/silt/commit/879cc7bb7696b32d303ec7b2da97732ebd2c225b))
+
 ## [0.11.0](https://github.com/sfrieds3/silt/compare/v0.10.0...v0.11.0) (2026-12-15)
 
 
