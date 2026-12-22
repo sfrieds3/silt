@@ -38,8 +38,6 @@ Usage:
   silt search QUERY [filters] [--role R] [-n N] [--context N] [--fts]
   silt grep PATTERN [filters] [--role R] [-n N] [--context N]
   silt tree SESSION                        show a session's parent and subagent/side children
-  silt search QUERY [filters] [--role R] [-n N] [--fts]
-  silt grep PATTERN [filters] [--role R] [-n N]
   silt read SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--raw]
   silt resume SESSION                     print the command that reopens a session
   silt export SESSION [--around SEQ] [-C N] [--from SEQ] [--to SEQ] [--format md]
@@ -49,6 +47,7 @@ Usage:
   silt doctor                              check index, mirror, and configuration health
   silt prune --older-than 90d [filters] [--mirror] [--dry-run]
                                           drop old sessions from the index (optionally mirrored files)
+  silt mcp [--refresh] [--refresh-interval DUR]   run the MCP server on stdio
   silt config [init|path|show]             manage ~/.config/silt/config.toml
   silt completion zsh                      print the Zsh completion script
   silt version
