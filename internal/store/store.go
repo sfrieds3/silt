@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS files (
   indexed_at TEXT NOT NULL,
   UNIQUE(host, source, path)
 );
+-- A file whose transcript is indexed through another copy; see internal/ingest/reconcile.go.
+CREATE TABLE IF NOT EXISTS duplicates (
+  file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+  of_file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,          -- host/source/native_id
   host TEXT NOT NULL,
@@ -67,6 +72,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project, ended_at);
 CREATE INDEX IF NOT EXISTS sessions_ended ON sessions(ended_at);
 CREATE INDEX IF NOT EXISTS sessions_parent ON sessions(parent_id);
+CREATE INDEX IF NOT EXISTS sessions_native ON sessions(native_id);
+CREATE INDEX IF NOT EXISTS duplicates_of ON duplicates(of_file_id);
 CREATE TABLE IF NOT EXISTS events (
   rowid INTEGER PRIMARY KEY,
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -188,6 +195,7 @@ func initSchema(db *sql.DB) error {
 			`DROP TABLE IF EXISTS events_fts`,
 			`DROP TABLE IF EXISTS events`,
 			`DROP TABLE IF EXISTS sessions`,
+			`DROP TABLE IF EXISTS duplicates`,
 			`DROP TABLE IF EXISTS files`,
 			`DROP TABLE IF EXISTS meta`,
 		} {
@@ -379,6 +387,12 @@ func (s *Store) KnownFiles(host, source string) (map[string]int64, error) {
 		out[p] = id
 	}
 	return out, rows.Err()
+}
+
+// RecheckDuplicates makes the next pass re-read the copies hidden behind a file.
+func (s *Store) RecheckDuplicates(id int64) error {
+	_, err := s.DB.Exec(`UPDATE files SET size=-1 WHERE id IN (SELECT file_id FROM duplicates WHERE of_file_id=?)`, id)
+	return err
 }
 
 // DeleteFile removes a file and everything derived from it.

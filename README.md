@@ -47,7 +47,7 @@ Add `fpath=(~/.zsh/completions $fpath)` to `~/.zshrc` **before** your existing `
 
 | Command | What it does |
 | --- | --- |
-| `silt index [--force] [--dry-run]` | Incrementally index configured sources. Only files whose size or mtime changed are re-parsed; deleted transcripts are dropped. `--dry-run` reports what would be re-indexed or removed without writing, which is useful before `--force` or after changing include/exclude rules. |
+| `silt index [--force] [--dry-run]` | Incrementally index configured sources. Only files whose size or mtime changed are re-parsed; deleted transcripts are dropped, and [moved or copied ones are reconciled](#moved-and-copied-transcripts). `--dry-run` reports what would be re-indexed or removed without writing, which is useful before `--force` or after changing include/exclude rules. |
 | `silt sync [--remote NAME] [--dry-run] [--verbose] [--json]` | Rsync transcripts from `[[remote]]` hosts into the local mirror, then index. |
 | `silt sessions [filters] [-n N]` | List sessions newest first, with title, first and last prompt, models, project, and event count. |
 | `silt projects [filters] [-n N]` | Summarize sessions by project: session count, event total, and last activity, newest first. |
@@ -106,6 +106,11 @@ Each `[[source]]` has a `name`, an `adapter`, and a `root` directory walked recu
 
 Built-in redaction masks common token formats (API keys, GitHub, GitLab, and Slack tokens, AWS keys, bearer tokens, private keys, `password=…`) before text reaches the index. Add your own patterns with `redact = ['regex', …]`. The raw transcripts are not modified. `silt read --raw` shows the raw line, so treat the index and its output as private.
 
+## Moved and copied transcripts
+
+Renaming or moving a transcript directory keeps the session and its id, and the run reports it as `moved`. When two copies are on disk, as in a remote mirror that still holds the old path, only the more complete one is indexed and the other is reported as a skipped duplicate. If the indexed copy disappears or the other one grows past it, silt switches over.
+
+Two files are the same transcript only if they are in the same source on the same host, share a session id and file name (ignoring `.gz`/`.zst`), and one's indexed events are a prefix of the other's. A move to a different source, or a renamed file, is indexed as a new session. `--dry-run` does not parse files, so it shows a move as one re-index and one removal. Duplicates already in the index are collapsed by `silt index --force`.
 
 ## Other machines
 

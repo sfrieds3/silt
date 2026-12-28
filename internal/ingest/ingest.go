@@ -27,7 +27,10 @@ import (
 // Stats summarizes one index run.
 type Stats struct {
 	Files, Changed, Removed, Sessions, Events int
-	Errors                                    []string
+	// Moved counts indexed files replaced by the same transcript at a new path, and
+	// Duplicates counts files left unindexed because another copy covers them.
+	Moved, Duplicates int
+	Errors            []string
 }
 
 func (st *Stats) add(o Stats) {
@@ -36,6 +39,8 @@ func (st *Stats) add(o Stats) {
 	st.Removed += o.Removed
 	st.Sessions += o.Sessions
 	st.Events += o.Events
+	st.Moved += o.Moved
+	st.Duplicates += o.Duplicates
 	st.Errors = append(st.Errors, o.Errors...)
 }
 
@@ -117,7 +122,7 @@ func (ix *Indexer) Run(ctx context.Context, targets []Target) Stats {
 	// One pass is the right granularity: per-file transactions leave many small FTS
 	// segments, and merging them after the pass keeps search fast without paying the
 	// merge cost on every write.
-	if ctx.Err() == nil && (total.Changed > 0 || total.Removed > 0) {
+	if ctx.Err() == nil && (total.Changed > 0 || total.Removed > 0 || total.Moved > 0) {
 		if err := ix.Store.Optimize(); err != nil {
 			total.Errors = append(total.Errors, "optimize index: "+err.Error())
 		}
@@ -160,6 +165,11 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 		return
 	}
 	seen := map[string]bool{}
+	type found struct {
+		path string
+		info fs.FileInfo
+	}
+	var files []found
 	walkErr := filepath.WalkDir(t.Root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == t.Root && os.IsNotExist(err) {
@@ -184,21 +194,45 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 			return nil
 		}
 		seen[p] = true
+		files = append(files, found{p, info})
+		return nil
+	})
+	if walkErr != nil && walkErr != filepath.SkipAll && ctx.Err() == nil {
+		st.Errors = append(st.Errors, walkErr.Error())
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	// A copy hidden behind a file that is now gone has to be looked at again.
+	if !ix.DryRun {
+		for p, id := range known {
+			if !seen[p] {
+				if err := ix.Store.RecheckDuplicates(id); err != nil {
+					st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, err))
+				}
+			}
+		}
+	}
+	for _, file := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		p, info := file.path, file.info
 		st.Files++
 		ix.progress(t, *st, false)
 		fi, ok := ix.Store.FileState(t.Host, t.Source.Name, p)
 		if ok && !ix.Force && fi.Size == info.Size() && fi.Mtime == info.ModTime().UnixNano() {
-			return nil
+			continue
 		}
 		if ix.DryRun {
 			st.Changed++
 			ix.progress(t, *st, false)
-			return nil
+			continue
 		}
 		f, compressed, err := transcript.Open(p)
 		if err != nil {
 			st.Errors = append(st.Errors, err.Error())
-			return nil
+			continue
 		}
 		// Append-only transcripts can resume at the byte offset of the last complete line.
 		// Anything suspicious (shrink, stale offset, missing state, --force) re-parses fully.
@@ -223,7 +257,7 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 				if _, err := f.(io.Seeker).Seek(0, io.SeekStart); err != nil {
 					f.Close()
 					st.Errors = append(st.Errors, err.Error())
-					return nil
+					continue
 				}
 			}
 			parsed, perr = ad.Parse(p, f)
@@ -235,7 +269,7 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 		}
 		if perr != nil {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, perr))
-			return nil
+			continue
 		}
 		oldID := fi.ID
 		if parsed.Skipped > 0 {
@@ -244,14 +278,15 @@ func (ix *Indexer) runFiles(ctx context.Context, t Target, st *Stats) {
 		if !ok {
 			oldID = 0
 		}
-		if err := ix.write(t, p, oldID, info.Size(), info.ModTime().UnixNano(), progress, parsed.Parsed, appending, st); err != nil {
+		dropped, err := ix.write(t, p, oldID, info.Size(), info.ModTime().UnixNano(), progress, parsed.Parsed, appending, seen, st)
+		if err != nil {
 			st.Errors = append(st.Errors, fmt.Sprintf("%s: %v", p, err))
 		}
+		// SQLite can reuse a dropped row id, so forget it before the removal pass.
+		for _, path := range dropped {
+			delete(known, path)
+		}
 		ix.progress(t, *st, false)
-		return nil
-	})
-	if walkErr != nil && walkErr != filepath.SkipAll && ctx.Err() == nil {
-		st.Errors = append(st.Errors, walkErr.Error())
 	}
 	if ctx.Err() != nil {
 		return
@@ -306,7 +341,7 @@ func (ix *Indexer) runCommand(ctx context.Context, t Target, st *Stats) {
 	if !ok {
 		oldID = 0
 	}
-	if err := ix.write(t, virt, oldID, int64(len(out)), sig, progress, parsed.Parsed, false, st); err != nil {
+	if _, err := ix.write(t, virt, oldID, int64(len(out)), sig, progress, parsed.Parsed, false, nil, st); err != nil {
 		st.Errors = append(st.Errors, err.Error())
 	}
 }
@@ -314,52 +349,128 @@ func (ix *Indexer) runCommand(ctx context.Context, t Target, st *Stats) {
 // write replaces everything derived from one file in a single transaction, so readers never
 // see a file half-indexed and a crash leaves the previous version intact. When appendOnly is
 // true the file only grew: existing sessions are merged and the new events appended in place.
-func (ix *Indexer) write(t Target, path string, oldID, size, mtime int64, progress adapter.Progress, parsed []model.Parsed, appendOnly bool, st *Stats) error {
+// present holds the paths on disk, for reconciling moved and copied transcripts; nil skips
+// that. It returns the other paths whose rows were dropped because this file replaced them.
+func (ix *Indexer) write(t Target, path string, oldID, size, mtime int64, progress adapter.Progress, parsed []model.Parsed, appendOnly bool, present map[string]bool, st *Stats) ([]string, error) {
 	tx, err := ix.Store.DB.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
+	var dropped []string
+	var delta Stats
 	if appendOnly && oldID != 0 {
-		if err := ix.appendTx(tx, t, path, oldID, size, mtime, progress, parsed, st); err != nil {
-			return err
+		if err := ix.appendTx(tx, t, path, oldID, size, mtime, progress, parsed, &delta); err != nil {
+			return nil, err
 		}
 	} else {
+		var copies []int64
 		if oldID != 0 {
+			if copies, err = duplicatesOf(tx, oldID); err != nil {
+				return nil, err
+			}
 			if err := store.DeleteFileTx(tx, oldID); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		if err := ix.replaceTx(tx, t, path, size, mtime, progress, parsed, st); err != nil {
-			return err
+		var rec reconciliation
+		if present != nil {
+			if rec, err = ix.reconcile(tx, t, path, mtime, oldID == 0, parsed, present); err != nil {
+				return nil, err
+			}
+		}
+		// Drop superseded sessions first, so this file can take over their ids.
+		var hidden []int64
+		for _, c := range rec.supersedes {
+			theirs, err := duplicatesOf(tx, c.id)
+			if err != nil {
+				return nil, err
+			}
+			copies = append(copies, theirs...)
+			if present[c.path] {
+				hidden = append(hidden, c.id)
+				if _, err := tx.Exec(`DELETE FROM events WHERE session_id IN (SELECT id FROM sessions WHERE file_id=?)`, c.id); err != nil {
+					return nil, err
+				}
+				if _, err := tx.Exec(`DELETE FROM sessions WHERE file_id=?`, c.id); err != nil {
+					return nil, err
+				}
+				delta.Duplicates++
+			} else {
+				if err := store.DeleteFileTx(tx, c.id); err != nil {
+					return nil, err
+				}
+				dropped = append(dropped, c.path)
+				delta.Moved++
+			}
+		}
+		if rec.duplicateOf != 0 {
+			fileID, err := insertFile(tx, t, path, size, mtime, progress)
+			if err != nil {
+				return nil, err
+			}
+			if err := markDuplicate(tx, fileID, rec.duplicateOf); err != nil {
+				return nil, err
+			}
+			copies, delta.Duplicates = nil, delta.Duplicates+1
+		} else {
+			fileID, err := ix.replaceTx(tx, t, path, size, mtime, progress, parsed, &delta)
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range hidden {
+				if err := markDuplicate(tx, id, fileID); err != nil {
+					return nil, err
+				}
+			}
+			for _, id := range copies {
+				// A superseded copy may itself have been dropped above.
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO duplicates(file_id, of_file_id) SELECT id, ? FROM files WHERE id=? AND id<>?`, fileID, id, fileID); err != nil {
+					return nil, err
+				}
+				// The rewritten file may no longer cover its copies. --force reads them all anyway.
+				if !ix.Force {
+					if _, err := tx.Exec(`UPDATE files SET size=-1 WHERE id=? AND id<>?`, id, fileID); err != nil {
+						return nil, err
+					}
+				}
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, err
 	}
-	st.Changed++
-	return nil
+	delta.Changed++
+	st.add(delta)
+	return dropped, nil
 }
 
-// replaceTx writes a file from scratch: every session and event derived from it is new.
-func (ix *Indexer) replaceTx(tx *sql.Tx, t Target, path string, size, mtime int64, progress adapter.Progress, parsed []model.Parsed, st *Stats) error {
+func insertFile(tx *sql.Tx, t Target, path string, size, mtime int64, progress adapter.Progress) (int64, error) {
 	res, err := tx.Exec(`INSERT INTO files(host, source, path, size, mtime, offset, next_seq, indexed_at) VALUES(?,?,?,?,?,?,?,?)`,
 		t.Host, t.Source.Name, path, size, mtime, progress.Off, progress.Seq, store.Now().UTC().Format(time.RFC3339))
 	if err != nil {
-		return err
+		return 0, err
 	}
-	fileID, _ := res.LastInsertId()
+	return res.LastInsertId()
+}
+
+// replaceTx writes a file from scratch: every session and event derived from it is new.
+func (ix *Indexer) replaceTx(tx *sql.Tx, t Target, path string, size, mtime int64, progress adapter.Progress, parsed []model.Parsed, st *Stats) (int64, error) {
+	fileID, err := insertFile(tx, t, path, size, mtime, progress)
+	if err != nil {
+		return 0, err
+	}
 	// Plain INSERTs: ids built below are unique per file, and a conflict should fail the file
 	// loudly instead of silently replacing a row (for sessions, REPLACE also cascades to its
 	// events and deletes another file's data).
 	sessStmt, err := tx.Prepare(`INSERT INTO sessions(id, host, source, native_id, file_id, file, kind, parent_id, cwd, project, branch, title, first_prompt, last_prompt, started_at, ended_at, models, n_events)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	evStmt, err := tx.Prepare(`INSERT INTO events(session_id, seq, entry_id, parent_id, ts, kind, role, tool, text, off, len) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, p := range parsed {
 		s := p.Session
@@ -376,24 +487,24 @@ func (ix *Indexer) replaceTx(tx *sql.Tx, t Target, path string, size, mtime int6
 			sid = store.SessionID(t.Host, t.Source.Name, s.NativeID+"/"+filepath.Base(path))
 		}
 		if sid, err = sessionIDFor(tx, sid, path); err != nil {
-			return err
+			return 0, err
 		}
 		_, err := sessStmt.Exec(sid, t.Host, t.Source.Name, s.NativeID, fileID, path, s.Kind, nullable(parent),
 			s.Cwd, ProjectOf(s.Cwd), s.Branch, ix.Redact.Apply(s.Title), ix.Redact.Apply(s.FirstPrompt),
 			ix.Redact.Apply(lastUserPrompt(p.Events)),
 			s.StartedAt, s.EndedAt, strings.Join(s.Models, ","), len(p.Events))
 		if err != nil {
-			return err
+			return 0, err
 		}
 		for _, e := range p.Events {
 			if _, err := evStmt.Exec(sid, e.Seq, nullable(e.EntryID), nullable(e.ParentID), e.TS, e.Kind, nullable(e.Role), nullable(e.Tool), ix.Redact.Apply(e.Text), e.Off, e.Len); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		st.Sessions++
 		st.Events += len(p.Events)
 	}
-	return nil
+	return fileID, nil
 }
 
 // appendTx extends the index for a file that only grew. Adapters parsing a tail never see the
