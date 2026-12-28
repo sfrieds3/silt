@@ -349,13 +349,25 @@ func report(out io.Writer, g globals, st ingest.Stats, quiet, dry bool) error {
 		if dry {
 			fmt.Fprintf(out, "scanned %d files: %d would be re-indexed, %d would be removed\n", st.Files, st.Changed, st.Removed)
 		} else {
-			fmt.Fprintf(out, "scanned %d files: %d re-indexed (%d sessions, %d events), %d removed\n", st.Files, st.Changed, st.Sessions, st.Events, st.Removed)
+			fmt.Fprintf(out, "scanned %d files: %d re-indexed (%d sessions, %d events), %d removed%s\n", st.Files, st.Changed, st.Sessions, st.Events, st.Removed, reconciled(st))
 		}
 	}
 	for _, e := range st.Errors {
 		fmt.Fprintln(os.Stderr, "  error:", e)
 	}
 	return nil
+}
+
+// reconciled describes moved and copied transcripts, or nothing when there were none.
+func reconciled(st ingest.Stats) string {
+	var out string
+	if st.Moved > 0 {
+		out += fmt.Sprintf(", %d moved", st.Moved)
+	}
+	if st.Duplicates > 0 {
+		out += fmt.Sprintf(", %d %s skipped", st.Duplicates, plural(st.Duplicates, "duplicate"))
+	}
+	return out
 }
 
 func cmdSync(ctx context.Context, args []string, out io.Writer) error {
@@ -495,7 +507,7 @@ func printIndexSummary(out io.Writer, hosts []hostStats) {
 	shown := false
 	for _, h := range hosts {
 		st := h.Stats
-		if st.Changed == 0 && st.Removed == 0 && st.Sessions == 0 && st.Events == 0 && len(st.Errors) == 0 {
+		if st.Changed == 0 && st.Removed == 0 && st.Sessions == 0 && st.Events == 0 && st.Moved == 0 && st.Duplicates == 0 && len(st.Errors) == 0 {
 			continue
 		}
 		shown = true
@@ -508,6 +520,9 @@ func printIndexSummary(out io.Writer, hosts []hostStats) {
 		}
 		if st.Removed > 0 {
 			parts = append(parts, fmt.Sprintf("-%d removed", st.Removed))
+		}
+		if r := reconciled(st); r != "" {
+			parts = append(parts, strings.TrimPrefix(r, ", "))
 		}
 		if len(parts) == 0 {
 			parts = append(parts, "no new sessions")
@@ -535,13 +550,15 @@ type syncSourceJSON struct {
 }
 
 type syncIndexJSON struct {
-	Host     string   `json:"host"`
-	Files    int      `json:"files"`
-	Changed  int      `json:"changed"`
-	Removed  int      `json:"removed"`
-	Sessions int      `json:"sessions"`
-	Events   int      `json:"events"`
-	Errors   []string `json:"errors,omitempty"`
+	Host       string   `json:"host"`
+	Files      int      `json:"files"`
+	Changed    int      `json:"changed"`
+	Removed    int      `json:"removed"`
+	Sessions   int      `json:"sessions"`
+	Events     int      `json:"events"`
+	Moved      int      `json:"moved"`
+	Duplicates int      `json:"duplicates"`
+	Errors     []string `json:"errors,omitempty"`
 }
 
 type syncDoc struct {
@@ -561,7 +578,7 @@ func syncJSON(results []sync.Result, hosts []hostStats) syncDoc {
 		doc.Sources = append(doc.Sources, row)
 	}
 	for _, h := range hosts {
-		doc.Index = append(doc.Index, syncIndexJSON{Host: h.Host, Files: h.Stats.Files, Changed: h.Stats.Changed, Removed: h.Stats.Removed, Sessions: h.Stats.Sessions, Events: h.Stats.Events, Errors: h.Stats.Errors})
+		doc.Index = append(doc.Index, syncIndexJSON{Host: h.Host, Files: h.Stats.Files, Changed: h.Stats.Changed, Removed: h.Stats.Removed, Sessions: h.Stats.Sessions, Events: h.Stats.Events, Moved: h.Stats.Moved, Duplicates: h.Stats.Duplicates, Errors: h.Stats.Errors})
 	}
 	return doc
 }
