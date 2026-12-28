@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/sfrieds3/silt/compare/v0.11.1...v0.12.0) (2026-12-28)
+
+
+### Features
+
+* **index:** reconcile moved and copied transcripts ([#102](https://github.com/sfrieds3/silt/issues/102)) ([e834638](https://github.com/sfrieds3/silt/commit/e83463892a9d2611bdfcf6dad942750bd3ec84f5))
+
 ## [0.11.1](https://github.com/sfrieds3/silt/compare/v0.11.0...v0.11.1) (2026-12-22)
 
 
