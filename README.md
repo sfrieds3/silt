@@ -1,6 +1,6 @@
 # silt
 
-<p align="center"><img src="docs/icon.svg" width="128" alt="silt: a magnifying glass over layered sediment with a paw-print fossil"></p>
+<p align="center"><img src="docs/icon.svg" width="128" alt="silt: a magnifying glass over layers of sediment"></p>
 
 <p align="center">
   <a href="https://github.com/sfrieds3/silt/actions/workflows/ci.yml"><img src="https://github.com/sfrieds3/silt/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
