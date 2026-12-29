@@ -50,6 +50,8 @@ Usage:
   silt mcp [--refresh] [--refresh-interval DUR]   run the MCP server on stdio
   silt config [init|path|show]             manage ~/.config/silt/config.toml
   silt completion zsh                      print the Zsh completion script
+  silt skill [--claude] [--pi] [--agents] [--all] [--local] [--overwrite]
+                                          install the bundled agent skill
   silt version
 
 Filters: --project DIR|all|. (default all)  --host H  --source S  --kind main|subagent|side
@@ -129,6 +131,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return cmdConfig(rest, out)
 	case "completion":
 		return cmdCompletion(rest, out)
+	case "skill":
+		return cmdSkill(rest, out)
 	}
 	return fmt.Errorf("unknown command %q (see silt --help)", cmd)
 }

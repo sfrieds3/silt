@@ -27,6 +27,7 @@ _silt() {
     'config:manage the configuration'
     'mcp:start the MCP server'
     'completion:print a shell completion script'
+    'skill:install the bundled agent skill'
     'version:print the version'
     '--version:print the version'
     'help:show help'
@@ -93,6 +94,7 @@ _silt() {
     stats|doctor) ;;
     config) common=(); specs=('1:config action:(init path show)') ;;
     completion) common=(); specs=("${help[@]}" '1:shell:(zsh)') ;;
+    skill) common=(); specs=("${help[@]}" '--agents[install in .agents/skills]' '--claude[install in .claude/skills]' '--pi[install for Pi]' '--all[install in all three]' '--local[install in the current git repo]' '--overwrite[replace a skill that differs]') ;;
     *) return 1 ;;
   esac
 

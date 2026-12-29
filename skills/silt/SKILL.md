@@ -36,6 +36,7 @@ ORDER BY e.ts DESC LIMIT 20;
 
 ## Notes
 
+- `silt skill` installs or updates this skill (`--claude`, `--pi`, `--all`; `--overwrite` after upgrading silt). Run it only when the user asks.
 - Keep results small: select only the columns you need and add a `LIMIT`; when a result is big, re-query narrower (fewer columns, a seq range) instead of pulling everything. Over MCP an oversized result is refused with `result too large` rather than silently cut.
 - Text is truncated and secrets are redacted. Use `silt read --raw`, or `raw(file, off, len)` in `silt sql`, for the verbatim transcript line.
 - Your own live session is indexed too. Pass `--exclude-session <your id>` if it adds noise.
