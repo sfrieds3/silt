@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/sfrieds3/silt/compare/v0.12.0...v0.13.0) (2026-12-29)
+
+
+### Features
+
+* **skill:** add silt skill to install the agent skill ([#105](https://github.com/sfrieds3/silt/issues/105)) ([3458d13](https://github.com/sfrieds3/silt/commit/3458d134f8dab56a10ece204df2ea6ee2993a8e4))
+
 ## [0.12.0](https://github.com/sfrieds3/silt/compare/v0.11.1...v0.12.0) (2026-12-28)
 
 
