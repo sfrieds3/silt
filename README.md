@@ -26,6 +26,14 @@ silt search "flaky parser test"
 
 It's a single static binary with pure-Go SQLite, so no cgo or C toolchain is needed. Each release attaches binaries for Linux and macOS (amd64 and arm64), so another machine can fetch one with `gh release download -R sfrieds3/silt -p 'silt_linux_amd64.tar.gz'`. From a checkout, `just link` installs the binary and links the agent skill into `~/.agents/skills` and `~/.claude/skills`.
 
+### Agent skill
+
+`silt skill` installs the agent skill bundled in the binary, so no checkout is needed. It writes to `~/.agents/skills` by default; `--claude`, `--pi` or `--all` choose other places, and `--local` uses the current git repo instead of home. After upgrading, run it with `--overwrite` to replace the old copy.
+
+```sh
+silt skill --agents --claude
+```
+
 ### Zsh completion
 
 After Zsh initializes completion with `compinit`, enable it for the current session:
